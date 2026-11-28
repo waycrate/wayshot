@@ -16,7 +16,8 @@ use std::{
     str::FromStr,
 };
 
-use chrono::Local;
+use jiff::ZonedDateTime;
+
 #[cfg(any(feature = "selector", feature = "color_picker"))]
 use libwayshot::{
     Result as WayshotResult,
@@ -323,7 +324,7 @@ pub fn get_expanded_path(path: &Path) -> PathBuf {
 pub fn get_default_file_name(filename_format: &str, encoding: EncodingFormat) -> PathBuf {
     PathBuf::from(format!(
         "{}.{encoding}",
-        Local::now().format(filename_format)
+        ZonedDateTime::now().strftime(filename_format)
     ))
 }
 
