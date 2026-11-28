@@ -99,13 +99,13 @@ jxl-encoder = { version = "0.3", optional = true }
 
 dialoguer = { version = "0.12", features = ["fuzzy-select"] }
 eyre = "0.6"
-jiff = { version = "1.0.2", features = ["serde"] }
+jiff = { version = "1.0.3", features = ["serde"] }
 
 wl-clipboard-rs = { version = "0.9", optional = true }
 libc = { workspace = true, optional = true }
 
 shellexpand = "3.1"
-toml = { version = "1.1", default-features = false, features = [
+toml = { version = "1.2", default-features = false, features = [
 	"parse",
 	"serde",
 ] }
@@ -113,7 +113,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json.version = "1"
 dirs = "7.0"
 libwaysip = { version = "0.7", optional = true }
-notify-rust = { version = "4.17", optional = true }
+notify-rust = { version = "4.19", optional = true }
 
 [[bin]]
 name = "wayshot"
