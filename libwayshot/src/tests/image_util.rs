@@ -56,3 +56,77 @@ fn non_integer_dpi_uses_catmull_rom_branch() {
     assert_eq!(resized.width(), 7);
     assert_eq!(resized.height(), 7);
 }
+
+#[test]
+fn cropped_upscale_matches_full_upscale_in_selected_area() {
+    use crate::image_util::crop_before_upscale;
+    use crate::region::{LogicalRegion, Position, Region};
+    let region = |x, y, width, height| LogicalRegion {
+        inner: Region {
+            position: Position { x, y },
+            size: Size { width, height },
+        },
+    };
+    let frame_region = region(-20, 30, 64, 48);
+    let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(64, 48, |x, y| {
+        image::Rgba([
+            (x * 17 + y * 3) as u8,
+            (x * 5 + y * 19) as u8,
+            (x * 11 + y * 7) as u8,
+            255,
+        ])
+    }));
+    let full = resize_image_buffer(source.clone(), frame_region.inner.size, 2.0);
+    for (x, y, width, height) in [
+        (0, 0, 1, 1),
+        (0, 0, 12, 9),
+        (3, 4, 20, 10),
+        (25, 15, 15, 20),
+        (63, 47, 1, 1),
+        (40, 33, 24, 15),
+        (0, 22, 64, 2),
+        (0, 0, 64, 48),
+    ] {
+        let capture = region(-20 + x as i32, 30 + y as i32, width, height);
+        let (cropped, cropped_region) =
+            crop_before_upscale(source.clone(), frame_region, capture, 2.0);
+        let scaled = resize_image_buffer(cropped, cropped_region.inner.size, 2.0);
+        let dx = (capture.inner.position.x - cropped_region.inner.position.x) as u32 * 2;
+        let dy = (capture.inner.position.y - cropped_region.inner.position.y) as u32 * 2;
+        assert_eq!(
+            full.crop_imm(x * 2, y * 2, width * 2, height * 2)
+                .to_rgba8(),
+            scaled.crop_imm(dx, dy, width * 2, height * 2).to_rgba8(),
+            "selection {x},{y} {width}x{height}",
+        );
+    }
+}
+
+#[test]
+fn cropped_upscale_leaves_other_scale_ratios_unchanged() {
+    use crate::image_util::crop_before_upscale;
+    use crate::region::{LogicalRegion, Position, Region};
+    let frame = LogicalRegion {
+        inner: Region {
+            position: Position { x: 0, y: 0 },
+            size: Size {
+                width: 32,
+                height: 32,
+            },
+        },
+    };
+    let selection = LogicalRegion {
+        inner: Region {
+            position: Position { x: 10, y: 10 },
+            size: Size {
+                width: 4,
+                height: 4,
+            },
+        },
+    };
+    for scale in [1.0, 1.5, 2.5] {
+        let (image, unchanged) = crop_before_upscale(make_image(32, 32), frame, selection, scale);
+        assert_eq!(unchanged, frame);
+        assert_eq!((image.width(), image.height()), (32, 32));
+    }
+}
