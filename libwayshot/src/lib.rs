@@ -1384,6 +1384,21 @@ impl WayshotConnection {
         cursor_overlay: bool,
     ) -> Result<DynamicImage> {
         let ext_top_level_support = self.toplevel_capture_support();
+        // Keep the existing output scale for ext-image-copy region captures,
+        // even when the highest-scale output does not intersect the region.
+        let region_all_output_scale = if ext_top_level_support
+            && matches!(&region_capturer, RegionCapturer::Region(_))
+            && !self.get_all_outputs().is_empty()
+        {
+            Some(
+                self.get_all_outputs()
+                    .iter()
+                    .map(|output| output.scale())
+                    .fold(1.0, f64::max),
+            )
+        } else {
+            None
+        };
         let outputs_capture_regions: Vec<(OutputInfo, Option<EmbeddedRegion>)> =
             match region_capturer {
                 RegionCapturer::Outputs(ref outputs) => outputs
@@ -1395,9 +1410,10 @@ impl WayshotConnection {
                     .iter()
                     .filter_map(|output_info| {
                         if ext_top_level_support {
-                            // NOTE: ext-image-copy do not have inner region capture support
-                            // So here we should not use the EmbeddedRegion
-                            return Some((output_info.clone(), None));
+                            // ext-image-copy captures whole outputs, so skip outputs
+                            // that do not intersect the requested region.
+                            return EmbeddedRegion::new(capture_region, output_info.into())
+                                .map(|_| (output_info.clone(), None));
                         }
                         tracing::span!(
                             tracing::Level::DEBUG,
@@ -1431,6 +1447,7 @@ impl WayshotConnection {
 
         let frames = self.capture_frame_copies(&outputs_capture_regions, cursor_overlay)?;
 
+        let optimize_region = matches!(&region_capturer, RegionCapturer::Region(_));
         let capture_region: LogicalRegion = match region_capturer {
             RegionCapturer::Outputs(outputs) => outputs.as_slice().try_into()?,
             RegionCapturer::Region(region) => region,
@@ -1443,19 +1460,28 @@ impl WayshotConnection {
         // that don't intersect with the capture region.
 
         thread::scope(|scope| {
-            let max_scale = outputs_capture_regions
-                .iter()
-                .map(|(output_info, _)| output_info.scale())
-                .fold(1.0, f64::max);
+            let max_scale = region_all_output_scale.unwrap_or_else(|| {
+                outputs_capture_regions
+                    .iter()
+                    .map(|(output_info, _)| output_info.scale())
+                    .fold(1.0, f64::max)
+            });
 
             tracing::Span::current().record("max_scale", max_scale);
+
+            // A region outside all outputs previously produced a transparent image.
+            if frames.is_empty() && region_all_output_scale.is_some() {
+                return Ok(DynamicImage::new_rgba8(
+                    (capture_region.inner.size.width as f64 * max_scale) as u32,
+                    (capture_region.inner.size.height as f64 * max_scale) as u32,
+                ));
+            }
 
             let rotate_join_handles = frames
                 .into_iter()
                 .map(|(mut frame_copy, _, _)| {
                     scope.spawn(move || {
-                        let logical_region = frame_copy.logical_region;
-                        let logical_size = logical_region.inner.size;
+                        let mut logical_region = frame_copy.logical_region;
                         // Perform in-place color conversion directly on the mmap buffer
                         // to avoid cloning. Calling `get_image()` here would force an
                         // immediate clone.
@@ -1463,8 +1489,20 @@ impl WayshotConnection {
 
                         let image = match frame_color_type {
                             image::ColorType::Rgba8 | image::ColorType::Rgb8 => {
-                                let image: DynamicImage = (&frame_copy).try_into()?;
-                                image_util::resize_image_buffer(image, logical_size, max_scale)
+                                let mut image: DynamicImage = (&frame_copy).try_into()?;
+                                if optimize_region {
+                                    (image, logical_region) = image_util::crop_before_upscale(
+                                        image,
+                                        logical_region,
+                                        capture_region,
+                                        max_scale,
+                                    );
+                                }
+                                image_util::resize_image_buffer(
+                                    image,
+                                    logical_region.inner.size,
+                                    max_scale,
+                                )
                             }
                             _ => return Err(Error::InvalidColor),
                         };

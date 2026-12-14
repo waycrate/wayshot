@@ -1,4 +1,4 @@
-use crate::region::Size;
+use crate::region::{EmbeddedRegion, LogicalRegion, Size};
 use image::{DynamicImage, imageops::FilterType};
 
 /// When we still need to upscale this much to align with the composite (`scaling_left` > 1),
@@ -45,4 +45,44 @@ pub(crate) fn resize_image_buffer(
     let filter = resize_filter_for_scale(max_scale, scaling_left);
     tracing::debug!("Resizing image to {new_width}x{new_height} with {filter:?}");
     image::imageops::resize(&image, new_width, new_height, filter).into()
+}
+
+/// Crop a 1x frame before a 2x upscale, retaining enough pixels for the
+/// Lanczos3 filter to produce the same pixels inside the selected region.
+/// Other scale ratios keep the existing path because their sampling grids may
+/// not align after cropping.
+pub(crate) fn crop_before_upscale(
+    image: DynamicImage,
+    frame_region: LogicalRegion,
+    capture_region: LogicalRegion,
+    max_scale: f64,
+) -> (DynamicImage, LogicalRegion) {
+    let size = frame_region.inner.size;
+    if max_scale != 2.0 || image.width() != size.width || image.height() != size.height {
+        return (image, frame_region);
+    }
+    let Some(intersection) = EmbeddedRegion::new(capture_region, frame_region) else {
+        return (image, frame_region);
+    };
+    let inner = intersection.inner;
+    let left = (inner.position.x as u32).saturating_sub(4);
+    let top = (inner.position.y as u32).saturating_sub(4);
+    let right = (inner.position.x as u32 + inner.size.width)
+        .saturating_add(4)
+        .min(size.width);
+    let bottom = (inner.position.y as u32 + inner.size.height)
+        .saturating_add(4)
+        .min(size.height);
+    if left == 0 && top == 0 && right == size.width && bottom == size.height {
+        return (image, frame_region);
+    }
+    let mut cropped_region = frame_region;
+    cropped_region.inner.position.x += left as i32;
+    cropped_region.inner.position.y += top as i32;
+    cropped_region.inner.size = Size {
+        width: right - left,
+        height: bottom - top,
+    };
+    let cropped = image.crop_imm(left, top, right - left, bottom - top);
+    (cropped, cropped_region)
 }
