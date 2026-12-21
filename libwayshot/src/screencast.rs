@@ -127,10 +127,10 @@ impl WayshotScreenCast {
             };
         }
         frame.copy(&self.buffer);
-        frame.destroy();
         loop {
             // Basically reads, if frame state is not None then...
             if let Some(state) = state.state {
+                frame.destroy();
                 match state {
                     FrameState::Failed => {
                         tracing::error!("Frame copy failed");
