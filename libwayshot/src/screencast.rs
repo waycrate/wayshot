@@ -108,6 +108,7 @@ impl WayshotScreenCast {
                 .find(|f| f.format == *shm_format)
                 .copied()
             else {
+                frame.destroy();
                 return Err(Error::NoSupportedBufferFormat);
             };
 
@@ -117,6 +118,7 @@ impl WayshotScreenCast {
             };
         } else {
             let Some(frame_format) = state.formats.first() else {
+                frame.destroy();
                 return Err(Error::NoSupportedBufferFormat);
             };
             self.current_size = Size {
@@ -128,6 +130,7 @@ impl WayshotScreenCast {
         loop {
             // Basically reads, if frame state is not None then...
             if let Some(state) = state.state {
+                frame.destroy();
                 match state {
                     FrameState::Failed => {
                         tracing::error!("Frame copy failed");
@@ -207,7 +210,8 @@ impl WayshotScreenCast {
             }
         };
         let frame = session.create_frame(&qh, ());
-        let result = self.screencast_ext_frame(frame, state);
+        let result = self.screencast_ext_frame(&frame, state);
+        frame.destroy();
         session.destroy();
         source.destroy();
         result
@@ -215,7 +219,7 @@ impl WayshotScreenCast {
 
     fn screencast_ext_frame(
         &mut self,
-        frame: ExtImageCopyCaptureFrameV1,
+        frame: &ExtImageCopyCaptureFrameV1,
         mut state: CaptureFrameState,
     ) -> Result<()> {
         while !state.session_done {
