@@ -223,6 +223,20 @@ pub struct CaptureFrameState {
     #[cfg_attr(not(feature = "dmabuf"), allow(dead_code))]
     find_gbm: bool,
     session_size: Size,
+    /// Kept alive until the state is dropped; destroyed in `Drop`.
+    pub(crate) ext_session: Option<ExtImageCopyCaptureSessionV1>,
+    pub(crate) ext_source: Option<ExtImageCaptureSourceV1>,
+}
+
+impl Drop for CaptureFrameState {
+    fn drop(&mut self) {
+        if let Some(session) = self.ext_session.take() {
+            session.destroy();
+        }
+        if let Some(source) = self.ext_source.take() {
+            source.destroy();
+        }
+    }
 }
 
 impl CaptureFrameState {
@@ -242,6 +256,8 @@ impl CaptureFrameState {
                 width: 0,
                 height: 0,
             },
+            ext_session: None,
+            ext_source: None,
         }
     }
 }

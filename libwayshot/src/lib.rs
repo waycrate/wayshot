@@ -131,6 +131,15 @@ pub enum WayshotFrame {
     ExtImageCopy(ExtImageCopyCaptureFrameV1),
 }
 
+impl Drop for WayshotFrame {
+    fn drop(&mut self) {
+        match self {
+            WayshotFrame::WlrScreenshot(frame) => frame.destroy(),
+            WayshotFrame::ExtImageCopy(frame) => frame.destroy(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum WayshotTarget {
     Screen(WlOutput),
@@ -493,7 +502,7 @@ impl WayshotConnection {
         let event_queue = self.registers.capture_event_queue.get_mut();
         event_queue.roundtrip(&mut state)?;
 
-        self.toplevel_infos = state.toplevels;
+        self.toplevel_infos = std::mem::take(&mut state.toplevels);
         Ok(())
     }
 
@@ -504,7 +513,7 @@ impl WayshotConnection {
     /// - A vector of `FrameFormat` if screen capture succeeds.
     /// - [`Error::ProtocolNotFound`] if wlr-screencopy protocol is not found.
     pub fn get_available_frame_formats(&self, target: &WayshotTarget) -> Result<Vec<FrameFormat>> {
-        let state = match target {
+        let mut state = match target {
             WayshotTarget::Screen(output) => {
                 let (state, _) = self.capture_output_frame_get_state(output, 0, None)?;
                 state
@@ -515,7 +524,7 @@ impl WayshotConnection {
             }
         };
 
-        Ok(state.formats)
+        Ok(std::mem::take(&mut state.formats))
     }
 
     /// Captures a screenshot into a shared memory buffer using a specified format, if available, and writes pixel data in the provided file descriptor.
@@ -809,6 +818,8 @@ impl WayshotConnection {
             .unwrap_or(Options::PaintCursors);
         let session = manager.create_session(&source, options, &qh, ());
         let frame = session.create_frame(&qh, ());
+        state.ext_session = Some(session);
+        state.ext_source = Some(source);
         while !state.session_done {
             event_queue.blocking_dispatch(&mut state)?;
         }
@@ -902,7 +913,7 @@ impl WayshotConnection {
         modifier: u64,
         fd: T,
     ) -> Result<DMAFrameGuard> {
-        match frame {
+        match &frame {
             WayshotFrame::WlrScreenshot(frame) => self.capture_output_frame_inner_dmabuf_wlr(
                 state,
                 frame,
@@ -927,7 +938,7 @@ impl WayshotConnection {
     fn capture_output_frame_inner_dmabuf_ext<T: AsFd>(
         &self,
         mut state: CaptureFrameState,
-        frame: ExtImageCopyCaptureFrameV1,
+        frame: &ExtImageCopyCaptureFrameV1,
         frame_format: DMAFrameFormat,
         stride: u32,
         modifier: u64,
@@ -1001,7 +1012,7 @@ impl WayshotConnection {
     fn capture_output_frame_inner_dmabuf_wlr<T: AsFd>(
         &self,
         mut state: CaptureFrameState,
-        frame: ZwlrScreencopyFrameV1,
+        frame: &ZwlrScreencopyFrameV1,
         frame_format: DMAFrameFormat,
         stride: u32,
         modifier: u64,
@@ -1078,7 +1089,7 @@ impl WayshotConnection {
         frame_format: FrameFormat,
         fd: T,
     ) -> Result<FrameGuard> {
-        match frame {
+        match &frame {
             WayshotFrame::WlrScreenshot(frame) => {
                 self.wlr_screencopy_inner(state, frame, frame_format, fd)
             }
@@ -1091,7 +1102,7 @@ impl WayshotConnection {
     fn wlr_screencopy_inner<T: AsFd>(
         &self,
         mut state: CaptureFrameState,
-        frame: ZwlrScreencopyFrameV1,
+        frame: &ZwlrScreencopyFrameV1,
         frame_format: FrameFormat,
         fd: T,
     ) -> Result<FrameGuard> {
@@ -1151,7 +1162,7 @@ impl WayshotConnection {
     fn ext_image_copy_frame_inner<T: AsFd>(
         &self,
         mut state: CaptureFrameState,
-        frame: ExtImageCopyCaptureFrameV1,
+        frame: &ExtImageCopyCaptureFrameV1,
         frame_format: FrameFormat,
         fd: T,
     ) -> Result<FrameGuard> {
@@ -1644,6 +1655,8 @@ impl WayshotConnection {
         };
         let session = manager.create_session(&source, options, &qh, ());
         let frame = session.create_frame(&qh, ());
+        state.ext_session = Some(session);
+        state.ext_source = Some(source);
         while !state.session_done {
             event_queue.blocking_dispatch(&mut state)?;
         }
@@ -1659,7 +1672,7 @@ impl WayshotConnection {
     ) -> Result<(FrameFormat, FrameGuard)> {
         let (state, frame, frame_format) =
             self.capture_toplevel_frame_get_state_shm(toplevel, cursor_overlay)?;
-        let WayshotFrame::ExtImageCopy(frame) = frame else {
+        let WayshotFrame::ExtImageCopy(frame) = &frame else {
             unreachable!()
         };
         let frame_guard = self.ext_image_copy_frame_inner(state, frame, frame_format, fd)?;
@@ -1675,7 +1688,7 @@ impl WayshotConnection {
     ) -> Result<FrameGuard> {
         let (state, frame) = self.capture_toplevel_frame_get_state(toplevel, cursor_overlay)?;
 
-        let WayshotFrame::ExtImageCopy(frame) = frame else {
+        let WayshotFrame::ExtImageCopy(frame) = &frame else {
             unreachable!()
         };
         if let Some(format) = state
@@ -1703,7 +1716,7 @@ impl WayshotConnection {
 
         file.set_len(frame_format.byte_size())?;
 
-        let WayshotFrame::ExtImageCopy(frame) = frame else {
+        let WayshotFrame::ExtImageCopy(frame) = &frame else {
             unreachable!()
         };
         let frame_guard = self.ext_image_copy_frame_inner(state, frame, frame_format, file)?;
