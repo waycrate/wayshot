@@ -99,6 +99,56 @@ pub struct FrameCopy {
     pub(crate) color_converted: bool,
 }
 
+/// A tightly packed, untransformed 32-bit view in compositor order.
+pub struct PackedPixels<'a> {
+    pub data: &'a [[u8; 4]],
+    pub width: u32,
+    pub height: u32,
+    /// Red and blue are exchanged (BGRA or BGRX).
+    pub blue_first: bool,
+    /// When false the fourth byte is padding.
+    pub has_alpha: bool,
+}
+
+impl FrameCopy {
+    /// Apply the frame transform and color conversion, as in the screenshot APIs.
+    pub fn into_image(mut self) -> Result<DynamicImage> {
+        self.get_image()
+    }
+
+    /// Borrow native four-byte pixels when rows have no padding or transform.
+    /// Call [Self::into_image] if the layout is incompatible with your encoder.
+    pub fn packed(&self) -> Option<PackedPixels<'_>> {
+        #[cfg_attr(not(feature = "dmabuf"), allow(irrefutable_let_patterns))]
+        let FrameData::Mmap(bytes) = &self.frame_data else {
+            return None;
+        };
+        let fmt = self.frame_format;
+        let Size { width, height } = fmt.size;
+        if self.transform != wl_output::Transform::Normal
+            || self.color_converted
+            || width.checked_mul(4)? != fmt.stride
+            || bytes.len() as u64 != fmt.byte_size()
+        {
+            return None;
+        }
+        let (blue_first, has_alpha) = match fmt.format {
+            Format::Argb8888 => (true, true),
+            Format::Xrgb8888 => (true, false),
+            Format::Abgr8888 => (false, true),
+            Format::Xbgr8888 => (false, false),
+            _ => return None,
+        };
+        Some(PackedPixels {
+            data: bytes.as_chunks::<4>().0,
+            width,
+            height,
+            blue_first,
+            has_alpha,
+        })
+    }
+}
+
 impl FrameCopy {
     pub(crate) fn convert_color_inplace(&mut self) -> Result<ColorType, Error> {
         if self.color_converted {

@@ -31,7 +31,7 @@ use image::DynamicImage;
 use memmap2::MmapMut;
 #[cfg(feature = "dmabuf")]
 use screencopy::{DMAFrameFormat, DMAFrameGuard};
-use screencopy::{FrameCopy, FrameData, FrameFormat, FrameGuard, create_shm_fd};
+use screencopy::{FrameData, FrameFormat, FrameGuard, create_shm_fd};
 use tracing::debug;
 use wayland_client::{
     Connection, EventQueue, Proxy,
@@ -89,6 +89,7 @@ pub use crate::{
 };
 
 pub use crate::error::{Error, Result};
+pub use screencopy::{FrameCopy, PackedPixels};
 
 #[cfg(feature = "egl")]
 pub use crate::egl::EGLImageGuard;
@@ -848,6 +849,7 @@ impl WayshotConnection {
                     frame.format,
                     wl_shm::Format::Xbgr2101010
                         | wl_shm::Format::Abgr2101010
+                        | wl_shm::Format::Abgr8888
                         | wl_shm::Format::Argb8888
                         | wl_shm::Format::Xrgb8888
                         | wl_shm::Format::Xbgr8888
@@ -1598,9 +1600,19 @@ impl WayshotConnection {
     where
         W: ToOutputInfo,
     {
-        let output_info = &output_info.output_info();
-        let (mut frame_copy, _) = self.capture_frame_copy(output_info, cursor_overlay, None)?;
-        frame_copy.get_image()
+        self.capture_single_output(output_info, cursor_overlay)?
+            .into_image()
+    }
+
+    /// Capture a single output, deferring conversion until the pixels are needed.
+    pub fn capture_single_output<W: ToOutputInfo>(
+        &self,
+        output_info: W,
+        cursor_overlay: bool,
+    ) -> Result<FrameCopy> {
+        let (frame, _) =
+            self.capture_frame_copy(&output_info.output_info(), cursor_overlay, None)?;
+        Ok(frame)
     }
 
     /// Take a screenshot from all of the specified outputs.
@@ -1627,6 +1639,16 @@ impl WayshotConnection {
         toplevel: T,
         cursor_overlay: bool,
     ) -> Result<DynamicImage> {
+        self.capture_toplevel(toplevel, cursor_overlay)?
+            .into_image()
+    }
+
+    /// Capture a toplevel, deferring conversion until the pixels are needed.
+    pub fn capture_toplevel<T: AsExtForeignToplevel>(
+        &self,
+        toplevel: T,
+        cursor_overlay: bool,
+    ) -> Result<FrameCopy> {
         // Back the buffer with a shm file of the required size
         let fd = create_shm_fd()?;
         let memfile = File::from(fd);
@@ -1637,9 +1659,9 @@ impl WayshotConnection {
             &memfile,
         )?;
 
-        // Map and convert to image
+        // Map the completed capture while its guard is still alive.
         let frame_mmap = unsafe { MmapMut::map_mut(&memfile)? };
-        let mut frame_copy = FrameCopy {
+        let frame_copy = FrameCopy {
             frame_format,
             frame_color_type: image::ColorType::Rgb8, // will be updated by get_image
             frame_data: FrameData::Mmap(frame_mmap),
@@ -1654,7 +1676,7 @@ impl WayshotConnection {
             color_converted: false,
         };
 
-        frame_copy.get_image()
+        Ok(frame_copy)
     }
 
     fn capture_toplevel_frame_get_state(
@@ -1778,6 +1800,7 @@ impl WayshotConnection {
                     frame.format,
                     wl_shm::Format::Xbgr2101010
                         | wl_shm::Format::Abgr2101010
+                        | wl_shm::Format::Abgr8888
                         | wl_shm::Format::Argb8888
                         | wl_shm::Format::Xrgb8888
                         | wl_shm::Format::Xbgr8888

@@ -60,6 +60,27 @@ fn make_frame_copy(
 }
 
 #[test]
+fn native_views_require_contiguous_untransformed_pixels() {
+    for (fmt, blue, alpha) in [
+        (wl_shm::Format::Argb8888, true, true),
+        (wl_shm::Format::Xrgb8888, true, false),
+        (wl_shm::Format::Abgr8888, false, true),
+        (wl_shm::Format::Xbgr8888, false, false),
+    ] {
+        let mut f = make_frame_copy(fmt, 7, 3, false);
+        let view = f.packed().unwrap();
+        assert_eq!(view.data.len(), 21);
+        assert_eq!((view.blue_first, view.has_alpha), (blue, alpha));
+        assert_eq!((view.width, view.height), (7, 3));
+        f.transform = wl_output::Transform::_90;
+        assert!(f.packed().is_none());
+        let mut padded = make_frame_copy(fmt, 7, 3, false);
+        padded.frame_format.size.width = 6;
+        assert!(padded.packed().is_none());
+    }
+}
+
+#[test]
 fn dma_frame_format_fields() {
     let fmt = DMAFrameFormat {
         format: 0x34325241, // AR24

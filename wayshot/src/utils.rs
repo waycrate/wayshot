@@ -344,9 +344,65 @@ pub fn get_full_file_name(path: &Path, filename_format: &str, encoding: Encoding
 
 // ─── Image encoding ───────────────────────────────────────────────────────────
 
+pub fn encode_capture(
+    capture: crate::screenshot::Capture,
+    encoding: EncodingFormat,
+    jxl: &Jxl,
+    png: &Png,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    #[cfg(any(feature = "pnm", feature = "webp"))]
+    if let crate::screenshot::Capture::Native(frame) = &capture
+        && let Some(pixels) = frame.packed()
+        && let Some(bytes) = encode_packed(pixels, encoding)?
+    {
+        return Ok(bytes);
+    }
+    encode_image(&capture.into_image()?, encoding, jxl, png)
+}
+
+/// Return None when encoding requires a converted image.
+#[cfg(any(feature = "pnm", feature = "webp"))]
+pub(crate) fn encode_packed(
+    pixels: libwayshot::PackedPixels<'_>,
+    encoding: EncodingFormat,
+) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+    let libwayshot::PackedPixels {
+        data,
+        width,
+        height,
+        blue_first,
+        has_alpha,
+    } = pixels;
+    match encoding {
+        #[cfg(feature = "pnm")]
+        EncodingFormat::Ppm if !has_alpha || data.iter().all(|p| p[3] == 255) => {
+            // P6 stores RGB. Preserve the existing PAM fallback for translucent images.
+            let header = format!("P6\n{width} {height}\n255\n");
+            let mut bytes = vec![0; header.len() + data.len() * 3];
+            let (prefix, body) = bytes.split_at_mut(header.len());
+            prefix.copy_from_slice(header.as_bytes());
+            for (out, &[x, g, z, _]) in body.as_chunks_mut::<3>().0.iter_mut().zip(data) {
+                *out = if blue_first { [z, g, x] } else { [x, g, z] };
+            }
+            Ok(Some(bytes))
+        }
+        #[cfg(feature = "webp")]
+        EncodingFormat::Webp if !blue_first && (has_alpha || data.iter().all(|p| p[3] == 255)) => {
+            use image::ImageEncoder;
+            let mut bytes = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes).write_image(
+                data.as_flattened(),
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )?;
+            Ok(Some(bytes))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Encode `image` to raw bytes using the given format and per-format config.
-///
-/// This is the single encoding path used for file output, stdout, and clipboard.
 pub fn encode_image(
     image: &DynamicImage,
     encoding: EncodingFormat,
@@ -355,6 +411,22 @@ pub fn encode_image(
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     #[cfg(not(feature = "jxl"))]
     let _ = jxl;
+
+    #[cfg(feature = "pnm")]
+    if encoding == EncodingFormat::Ppm
+        && let Some(rgba) = image.as_rgba8()
+    {
+        let pixels = libwayshot::PackedPixels {
+            data: rgba.as_raw().as_chunks::<4>().0,
+            width: rgba.width(),
+            height: rgba.height(),
+            blue_first: false,
+            has_alpha: true,
+        };
+        if let Some(bytes) = encode_packed(pixels, encoding)? {
+            return Ok(bytes);
+        }
+    }
 
     match encoding {
         #[cfg(feature = "jxl")]

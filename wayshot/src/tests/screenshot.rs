@@ -26,6 +26,7 @@ fn capture_all_outputs_succeeds() {
     let conn = WayshotConnection::new().expect("should connect to the CI compositor");
     let (image, result) = capture(&conn, &CaptureMode::All, false, true)
         .expect("capturing all outputs should succeed");
+    let image = image.into_image().unwrap();
     assert!(image.width() > 0);
     assert!(image.height() > 0);
     assert!(matches!(result, ShotResult::All));
@@ -40,6 +41,8 @@ fn capture_output_by_real_name_succeeds() {
     let name = conn.get_all_outputs()[0].name.clone();
     let (image, result) = capture(&conn, &CaptureMode::Output(name.clone()), false, true)
         .expect("capturing a real output by name should succeed");
+    assert!(matches!(image, crate::screenshot::Capture::Native(_)));
+    let image = image.into_image().unwrap();
     assert!(image.width() > 0);
     assert!(image.height() > 0);
     match result {
@@ -91,6 +94,7 @@ fn capture_geometry_region_succeeds_for_the_full_output() {
     let region = LogicalRegion::from(&conn.get_all_outputs()[0]);
     let (image, result) = capture(&conn, &CaptureMode::GeometryRegion(region), false, true)
         .expect("capturing an explicit region should succeed");
+    let image = image.into_image().unwrap();
     assert!(image.width() > 0);
     assert!(image.height() > 0);
     assert!(matches!(result, ShotResult::Area));

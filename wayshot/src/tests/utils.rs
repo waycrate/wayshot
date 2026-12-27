@@ -311,6 +311,78 @@ fn sample_image() -> image::DynamicImage {
     ))
 }
 
+#[cfg(feature = "pnm")]
+#[test]
+fn opaque_ppm_and_translucent_pam_round_trip() {
+    for alpha in [255, 127] {
+        let src = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            7,
+            5,
+            image::Rgba([44, 55, 88, alpha]),
+        ));
+        let bytes =
+            utils::encode_image(&src, EncodingFormat::Ppm, &Jxl::default(), &Png::default())
+                .unwrap();
+        assert_eq!(&bytes[..2], if alpha == 255 { b"P6" } else { b"P7" });
+        assert_eq!(
+            image::load_from_memory(&bytes).unwrap().into_rgba8(),
+            src.into_rgba8()
+        );
+    }
+}
+
+#[cfg(feature = "pnm")]
+#[test]
+fn packed_bgrx_is_opaque_rgb_and_bgra_can_fall_back() {
+    let pixels = |has_alpha| libwayshot::PackedPixels {
+        data: &[[1, 2, 3, 0], [4, 5, 6, 128]],
+        width: 2,
+        height: 1,
+        blue_first: true,
+        has_alpha,
+    };
+    let ppm = utils::encode_packed(pixels(false), EncodingFormat::Ppm)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ppm, b"P6\n2 1\n255\n\x03\x02\x01\x06\x05\x04");
+    assert!(
+        utils::encode_packed(pixels(true), EncodingFormat::Ppm)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn packed_webp_preserves_rgba_even_under_zero_alpha() {
+    let data = [[3, 17, 42, 0], [5, 9, 11, 127], [0, 1, 255, 255]];
+    let pixels = |blue_first, has_alpha| libwayshot::PackedPixels {
+        data: &data,
+        width: 3,
+        height: 1,
+        blue_first,
+        has_alpha,
+    };
+    let bytes = utils::encode_packed(pixels(false, true), EncodingFormat::Webp)
+        .unwrap()
+        .unwrap();
+    assert_eq!(&bytes[12..16], b"VP8L");
+    assert_eq!(
+        image::load_from_memory(&bytes).unwrap().as_bytes(),
+        data.as_flattened()
+    );
+    assert!(
+        utils::encode_packed(pixels(true, true), EncodingFormat::Webp)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        utils::encode_packed(pixels(false, false), EncodingFormat::Webp)
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[test]
 fn encode_image_png_round_trips() {
     let image = sample_image();

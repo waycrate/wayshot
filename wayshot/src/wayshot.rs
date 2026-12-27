@@ -143,8 +143,8 @@ fn main() -> Result<()> {
             let result = screenshot::capture(&connection, &mode, settings.cursor, settings.freeze);
             match result {
                 Ok((image_buffer, shot_result)) => {
-                    let encoded = utils::encode_image(
-                        &image_buffer,
+                    let encoded = utils::encode_capture(
+                        image_buffer,
                         settings.encoding,
                         &settings.jxl,
                         &settings.png,

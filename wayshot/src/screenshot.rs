@@ -36,6 +36,22 @@ pub enum CaptureMode {
     All,
 }
 
+/// A completed shot can still borrow the compositor layout when no
+/// composition or resizing was needed.
+pub enum Capture {
+    Native(libwayshot::FrameCopy),
+    Image(image::DynamicImage),
+}
+
+impl Capture {
+    pub fn into_image(self) -> libwayshot::Result<image::DynamicImage> {
+        match self {
+            Self::Native(frame) => frame.into_image(),
+            Self::Image(image) => Ok(image),
+        }
+    }
+}
+
 /// Capture a screenshot according to `mode`.
 #[cfg_attr(not(feature = "selector"), allow(unused_variables))]
 pub fn capture(
@@ -43,7 +59,7 @@ pub fn capture(
     mode: &CaptureMode,
     cursor: bool,
     freeze: bool,
-) -> Result<(image::DynamicImage, ShotResult)> {
+) -> Result<(Capture, ShotResult)> {
     match mode {
         #[cfg(feature = "selector")]
         CaptureMode::Geometry {
@@ -58,13 +74,16 @@ pub fn capture(
         ),
         CaptureMode::GeometryRegion(region) => {
             let image = conn.screenshot(*region, cursor)?;
-            Ok((image, ShotResult::Area))
+            Ok((Capture::Image(image), ShotResult::Area))
         }
         CaptureMode::Toplevel(name) => capture_toplevel_by_identifier(conn, name, cursor),
         CaptureMode::ChooseToplevel => capture_toplevel_interactive(conn, cursor),
         CaptureMode::Output(name) => capture_output_by_name(conn, name, cursor),
         CaptureMode::ChooseOutput => capture_output_interactive(conn, cursor),
-        CaptureMode::All => Ok((conn.screenshot_all(cursor)?, ShotResult::All)),
+        CaptureMode::All => Ok((
+            Capture::Image(conn.screenshot_all(cursor)?),
+            ShotResult::All,
+        )),
     }
 }
 
@@ -76,7 +95,7 @@ fn capture_geometry(
     freeze: bool,
     foreground_color: Option<String>,
     background_color: Option<String>,
-) -> Result<(image::DynamicImage, ShotResult)> {
+) -> Result<(Capture, ShotResult)> {
     let image = if freeze {
         conn.screenshot_freeze(
             move |w_conn| {
@@ -90,14 +109,14 @@ fn capture_geometry(
             .map_err(|e| eyre::eyre!("{e}"))?;
         conn.screenshot(region, cursor)?
     };
-    Ok((image, ShotResult::Area))
+    Ok((Capture::Image(image), ShotResult::Area))
 }
 
 fn capture_toplevel_by_identifier(
     conn: &WayshotConnection,
     identifier: &str,
     cursor: bool,
-) -> Result<(image::DynamicImage, ShotResult)> {
+) -> Result<(Capture, ShotResult)> {
     let toplevels = conn.get_all_toplevels();
     let toplevel = toplevels
         .iter()
@@ -105,7 +124,7 @@ fn capture_toplevel_by_identifier(
         .find(|t| t.identifier == identifier)
         .ok_or_else(|| eyre::eyre!("No toplevel window matched '{identifier}'"))?;
     Ok((
-        conn.screenshot_toplevel(toplevel, cursor)?,
+        Capture::Native(conn.capture_toplevel(toplevel, cursor)?),
         ShotResult::Toplevel {
             identifier: identifier.to_string(),
         },
@@ -115,7 +134,7 @@ fn capture_toplevel_by_identifier(
 fn capture_toplevel_interactive(
     conn: &WayshotConnection,
     cursor: bool,
-) -> Result<(image::DynamicImage, ShotResult)> {
+) -> Result<(Capture, ShotResult)> {
     let toplevels = conn.get_all_toplevels();
     let active: Vec<_> = toplevels.iter().filter(|t| t.active).collect();
     if active.is_empty() {
@@ -124,7 +143,7 @@ fn capture_toplevel_interactive(
     let names: Vec<String> = active.iter().map(|t| t.id_and_title()).collect();
     let idx = fuzzy_select(&names).ok_or_else(|| eyre::eyre!("No toplevel window selected!"))?;
     Ok((
-        conn.screenshot_toplevel(active[idx], cursor)?,
+        Capture::Native(conn.capture_toplevel(active[idx], cursor)?),
         ShotResult::Toplevel {
             identifier: names[idx].clone(),
         },
@@ -135,14 +154,14 @@ fn capture_output_by_name(
     conn: &WayshotConnection,
     name: &str,
     cursor: bool,
-) -> Result<(image::DynamicImage, ShotResult)> {
+) -> Result<(Capture, ShotResult)> {
     let outputs = conn.get_all_outputs();
     let output = outputs
         .iter()
         .find(|o| o.name == name)
         .ok_or_else(|| eyre::eyre!("No output named '{name}' found"))?;
     Ok((
-        conn.screenshot_single_output(output, cursor)?,
+        Capture::Native(conn.capture_single_output(output, cursor)?),
         ShotResult::Output {
             name: name.to_string(),
         },
@@ -152,12 +171,12 @@ fn capture_output_by_name(
 fn capture_output_interactive(
     conn: &WayshotConnection,
     cursor: bool,
-) -> Result<(image::DynamicImage, ShotResult)> {
+) -> Result<(Capture, ShotResult)> {
     let outputs = conn.get_all_outputs();
     let names: Vec<&str> = outputs.iter().map(|o| o.name.as_str()).collect();
     let idx = fuzzy_select(&names).ok_or_else(|| eyre::eyre!("No output selected!"))?;
     Ok((
-        conn.screenshot_single_output(&outputs[idx], cursor)?,
+        Capture::Native(conn.capture_single_output(&outputs[idx], cursor)?),
         ShotResult::Output {
             name: names[idx].to_string(),
         },
