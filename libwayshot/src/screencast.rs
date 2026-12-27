@@ -96,10 +96,12 @@ impl WayshotScreenCast {
         };
 
         let frame = screencopy_manager.capture_output(self.cursor_overlay as i32, output, &qh, ());
-        // Empty internal event buffer until buffer_done is set to true which is when the Buffer done
-        // event is fired, aka the capture from the compositor is successful.
         while !state.buffer_done.load(Ordering::SeqCst) {
             self.event_queue.blocking_dispatch(&mut state)?;
+        }
+        if matches!(state.state, Some(FrameState::Failed)) {
+            frame.destroy();
+            return Err(Error::FramecopyFailed);
         }
         if let Some(shm_format) = &self.shm_format {
             let Some(frame_format) = state

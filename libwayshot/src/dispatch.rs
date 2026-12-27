@@ -413,7 +413,8 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for CaptureFrameState {
             }
             ext_image_copy_capture_session_v1::Event::Stopped => {
                 state.session_done = true;
-                state.state = Some(FrameState::Failed);
+                // Ready or failed may have been queued before the session stopped.
+                state.state.get_or_insert(FrameState::Failed);
             }
             _ => {}
         }
@@ -498,6 +499,8 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for CaptureFrameState {
                 frame.state.replace(FrameState::Finished);
             }
             zwlr_screencopy_frame_v1::Event::Failed => {
+                // Failure is terminal even if buffer_done never arrived.
+                frame.buffer_done.store(true, Ordering::SeqCst);
                 frame.state.replace(FrameState::Failed);
             }
             zwlr_screencopy_frame_v1::Event::Damage { .. } => {}

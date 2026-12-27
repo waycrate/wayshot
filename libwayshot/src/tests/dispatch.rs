@@ -761,6 +761,29 @@ fn session_done_sets_session_done() {
 }
 
 #[test]
+fn stopped_session_keeps_a_completed_copy_or_failure_reason() {
+    let conn = dummy_conn();
+    let qh = conn.new_event_queue::<CaptureFrameState>().handle();
+    let session: ExtImageCopyCaptureSessionV1 = inert(&conn);
+    for outcome in [
+        FrameState::Finished,
+        FrameState::FailedWithReason(WEnum::Unknown(12)),
+    ] {
+        let mut state = CaptureFrameState::new(false);
+        state.state = Some(outcome);
+        <CaptureFrameState as Dispatch<ExtImageCopyCaptureSessionV1, ()>>::event(
+            &mut state,
+            &session,
+            ext_image_copy_capture_session_v1::Event::Stopped,
+            &(),
+            &conn,
+            &qh,
+        );
+        assert_eq!(state.state, Some(outcome));
+    }
+}
+
+#[test]
 fn session_stopped_sets_failed() {
     let conn = dummy_conn();
     let qh = conn.new_event_queue::<CaptureFrameState>().handle();
@@ -1058,6 +1081,8 @@ fn screencopy_frame_failed_sets_failed() {
         &qh,
     );
     assert_eq!(state.state, Some(FrameState::Failed));
+    // A refusal can be the very first event. There will be no buffer_done.
+    assert!(state.buffer_done.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[test]

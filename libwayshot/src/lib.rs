@@ -774,10 +774,12 @@ impl WayshotConnection {
             screencopy_manager.capture_output(cursor_overlay, output, &qh, ())
         };
 
-        // Empty internal event buffer until buffer_done is set to true which is when the Buffer done
-        // event is fired, aka the capture from the compositor is successful.
         while !state.buffer_done.load(Ordering::SeqCst) {
             event_queue.blocking_dispatch(&mut state)?;
+        }
+        if matches!(state.state, Some(FrameState::Failed)) {
+            frame.destroy();
+            return Err(Error::FramecopyFailed);
         }
 
         tracing::trace!(
@@ -813,12 +815,15 @@ impl WayshotConnection {
         let options = Options::from_bits(cursor_overlay.try_into().unwrap_or(0))
             .unwrap_or(Options::PaintCursors);
         let session = manager.create_session(&source, options, &qh, ());
-        let frame = session.create_frame(&qh, ());
-        state.ext_session = Some(session);
+        state.ext_session = Some(session.clone());
         state.ext_source = Some(source);
         while !state.session_done {
             event_queue.blocking_dispatch(&mut state)?;
         }
+        if matches!(state.state, Some(FrameState::Failed)) {
+            return Err(Error::FramecopyFailed);
+        }
+        let frame = session.create_frame(&qh, ());
         tracing::trace!(
             "Received compositor frame buffer formats: {:#?}",
             state.formats
@@ -1685,12 +1690,15 @@ impl WayshotConnection {
             Options::empty()
         };
         let session = manager.create_session(&source, options, &qh, ());
-        let frame = session.create_frame(&qh, ());
-        state.ext_session = Some(session);
+        state.ext_session = Some(session.clone());
         state.ext_source = Some(source);
         while !state.session_done {
             event_queue.blocking_dispatch(&mut state)?;
         }
+        if matches!(state.state, Some(FrameState::Failed)) {
+            return Err(Error::FramecopyFailed);
+        }
+        let frame = session.create_frame(&qh, ());
 
         Ok((state, WayshotFrame::ExtImageCopy(frame)))
     }
