@@ -76,6 +76,59 @@ fn screenshot_outputs_errors_on_empty_slice() {
 }
 
 #[test]
+fn capture_ready_callback_can_abort_before_processing() {
+    if skip_without_compositor() {
+        return;
+    }
+    let conn = WayshotConnection::new().unwrap();
+    let count = std::cell::Cell::new(0);
+    let result = conn.screenshot_with_callback(
+        crate::RegionCapturer::Outputs(conn.get_all_outputs().to_vec()),
+        false,
+        || {
+            count.set(count.get() + 1);
+            Err(crate::Error::CaptureFailed("callback rejected".into()))
+        },
+    );
+    assert_eq!(count.get(), 1);
+    assert!(matches!(result, Err(crate::Error::CaptureFailed(_))));
+}
+
+#[test]
+fn empty_capture_never_reports_ready() {
+    if skip_without_compositor() {
+        return;
+    }
+    let conn = WayshotConnection::new().unwrap();
+    let result =
+        conn.screenshot_with_callback(crate::RegionCapturer::Outputs(Vec::new()), false, || {
+            panic!("an empty request has no frames")
+        });
+    assert!(matches!(result, Err(crate::Error::NoOutputs)));
+}
+
+#[test]
+fn ready_runs_before_freeze_selection() {
+    if skip_without_compositor() {
+        return;
+    }
+    let conn = WayshotConnection::new().unwrap();
+    let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = ready.clone();
+    let selection = crate::RegionCapturer::Freeze(Box::new(move |conn| {
+        assert!(observed.get());
+        Ok(conn.get_all_outputs()[0].logical_region)
+    }));
+    let image = conn
+        .screenshot_with_callback(selection, false, || {
+            ready.set(true);
+            Ok(())
+        })
+        .unwrap();
+    assert!(image.width() > 0);
+}
+
+#[test]
 fn screenshot_freeze_runs_the_callback_and_returns_its_region() {
     if skip_without_compositor() {
         return;

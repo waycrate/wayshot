@@ -1387,12 +1387,27 @@ impl WayshotConnection {
         callback_result
     }
 
-    /// Take a screenshot from the specified region.
-    #[tracing::instrument(skip_all, fields(max_scale = tracing::field::Empty))]
     fn screenshot_region_capturer(
         &self,
         region_capturer: RegionCapturer,
         cursor_overlay: bool,
+    ) -> Result<DynamicImage> {
+        self.screenshot_with_callback(region_capturer, cursor_overlay, || Ok(()))
+    }
+
+    /// Notify the caller once all requested frame copies have completed, before
+    /// converting, scaling or composing the pixels. This lets applications
+    /// restore their UI while the image is still being processed.
+    ///
+    /// No callback runs if capture fails or there are no frames. For a frozen
+    /// selection this runs before the selection overlay is shown. An error
+    /// returned by `ready` aborts processing and is returned to the caller.
+    #[tracing::instrument(skip_all, fields(max_scale = tracing::field::Empty))]
+    pub fn screenshot_with_callback(
+        &self,
+        region_capturer: RegionCapturer,
+        cursor_overlay: bool,
+        ready: impl FnOnce() -> Result<()>,
     ) -> Result<DynamicImage> {
         let ext_top_level_support = self.toplevel_capture_support();
         // Keep the existing output scale for ext-image-copy region captures,
@@ -1457,6 +1472,10 @@ impl WayshotConnection {
             };
 
         let frames = self.capture_frame_copies(&outputs_capture_regions, cursor_overlay)?;
+
+        if !frames.is_empty() {
+            ready()?;
+        }
 
         let optimize_region = matches!(&region_capturer, RegionCapturer::Region(_));
         let capture_region: LogicalRegion = match region_capturer {
