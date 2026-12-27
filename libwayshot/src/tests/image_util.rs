@@ -103,6 +103,22 @@ fn cropped_upscale_matches_full_upscale_in_selected_area() {
 }
 
 #[test]
+fn row_copy_matches_replace_at_every_edge() {
+    let tile = RgbaImage::from_fn(5, 7, |x, y| {
+        image::Rgba([10, x as u8, y as u8, (x * y) as u8])
+    });
+    for x in -6..=12 {
+        for y in -8..=10 {
+            let mut dst = RgbaImage::from_pixel(11, 9, image::Rgba([42; 4]));
+            let mut reference = dst.clone();
+            image::imageops::replace(&mut reference, &tile, x, y);
+            crate::image_util::place_rgba(&mut dst, &tile, x, y);
+            assert_eq!(dst, reference);
+        }
+    }
+}
+
+#[test]
 fn cropped_upscale_leaves_other_scale_ratios_unchanged() {
     use crate::image_util::crop_before_upscale;
     use crate::region::{LogicalRegion, Position, Region};

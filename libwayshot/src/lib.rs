@@ -763,6 +763,12 @@ impl WayshotConnection {
                 ))?;
 
         tracing::debug!("Capturing output(shm buffer)...");
+        // wlr supplies a Y-invert flag relative to the output transform.
+        state.transform = self
+            .get_all_outputs()
+            .iter()
+            .find(|info| info.wl_output == *output)
+            .map(|info| info.transform);
         let frame = if let Some(embedded_region) = capture_region {
             screencopy_manager.capture_output_region(
                 cursor_overlay,
@@ -848,6 +854,7 @@ impl WayshotConnection {
                     frame.format,
                     wl_shm::Format::Xbgr2101010
                         | wl_shm::Format::Abgr2101010
+                        | wl_shm::Format::Abgr8888
                         | wl_shm::Format::Argb8888
                         | wl_shm::Format::Xrgb8888
                         | wl_shm::Format::Xbgr8888
@@ -1488,87 +1495,71 @@ impl WayshotConnection {
                 ));
             }
 
-            let rotate_join_handles = frames
-                .into_iter()
-                .map(|(mut frame_copy, _, _)| {
-                    scope.spawn(move || {
-                        let mut logical_region = frame_copy.logical_region;
-                        // Perform in-place color conversion directly on the mmap buffer
-                        // to avoid cloning. Calling `get_image()` here would force an
-                        // immediate clone.
-                        let frame_color_type = frame_copy.convert_color_inplace()?;
-
-                        let image = match frame_color_type {
-                            image::ColorType::Rgba8 | image::ColorType::Rgb8 => {
-                                let mut image: DynamicImage = (&frame_copy).try_into()?;
-                                if optimize_region {
-                                    (image, logical_region) = image_util::crop_before_upscale(
-                                        image,
-                                        logical_region,
-                                        capture_region,
-                                        max_scale,
-                                    );
-                                }
-                                image_util::resize_image_buffer(
-                                    image,
-                                    logical_region.inner.size,
-                                    max_scale,
-                                )
-                            }
-                            _ => return Err(Error::InvalidColor),
-                        };
-
-                        Ok((image, logical_region))
-                    })
-                })
-                .collect::<Vec<_>>();
-
-            rotate_join_handles
-                .into_iter()
-                .flat_map(|join_handle| join_handle.join())
-                .fold(
-                    None,
-                    |composite_image: Option<Result<_>>, image: Result<_>| {
-                        // Default to a transparent image.
-                        let composite_image = composite_image.unwrap_or_else(|| {
-                            Ok(DynamicImage::new_rgba8(
-                                (capture_region.inner.size.width as f64 * max_scale) as u32,
-                                (capture_region.inner.size.height as f64 * max_scale) as u32,
-                            ))
-                        });
-
-                        Some(|| -> Result<_> {
-                            let mut composite_image = composite_image?;
-                            let (image, frame_region) = image?;
-                            let (x, y) = (
-                                ((frame_region.inner.position.x as f64
-                                    - capture_region.inner.position.x as f64)
-                                    * max_scale) as i64,
-                                ((frame_region.inner.position.y as f64
-                                    - capture_region.inner.position.y as f64)
-                                    * max_scale) as i64,
-                            );
-                            tracing::span!(
-                                tracing::Level::DEBUG,
-                                "replace",
-                                frame_copy_region = format!("{}", frame_region),
-                                capture_region = format!("{}", capture_region),
-                                x = x,
-                                y = y,
+            let size = capture_region.inner.size;
+            let width = (size.width as f64 * max_scale) as u32;
+            let height = (size.height as f64 * max_scale) as u32;
+            let render = move |mut frame: FrameCopy| -> Result<_> {
+                let (image, region) =
+                    if let Some((image, region)) = frame.read_region(capture_region, max_scale)? {
+                        // An exact crop on a fractional grid may truncate half a
+                        // pixel. Inferring its scale again would resample it.
+                        if region == capture_region
+                            && image.width() == width
+                            && image.height() == height
+                        {
+                            return Ok((image, region));
+                        }
+                        (image, region)
+                    } else {
+                        let image = frame.get_image()?;
+                        if optimize_region {
+                            image_util::crop_before_upscale(
+                                image,
+                                frame.logical_region,
+                                capture_region,
+                                max_scale,
                             )
-                            .in_scope(|| {
-                                tracing::debug!("Replacing parts of the final image");
-                                image::imageops::replace(&mut composite_image, &image, x, y);
-                            });
+                        } else {
+                            (image, frame.logical_region)
+                        }
+                    };
+                Ok((
+                    image_util::resize_image_buffer(image, region.inner.size, max_scale),
+                    region,
+                ))
+            };
 
-                            Ok(composite_image)
-                        }())
-                    },
-                )
-                .ok_or_else(|| {
-                    tracing::error!("Provided capture region doesn't intersect with any outputs!");
-                    Error::NoOutputs
-                })?
+            let mut frames = frames.into_iter();
+            let first = frames.next().ok_or(Error::NoOutputs)?;
+            let others = frames
+                .map(|(frame, _, _)| scope.spawn(move || render(frame)))
+                .collect::<Vec<_>>();
+            let (first, region) = render(first.0)?;
+            if others.is_empty()
+                && region == capture_region
+                && first.width() == width
+                && first.height() == height
+                && first.as_rgba8().is_some()
+            {
+                return Ok(first);
+            }
+
+            let mut composite = image::RgbaImage::new(width, height);
+            let mut place = |image: DynamicImage, region: LogicalRegion| {
+                let pos = region.inner.position;
+                let origin = capture_region.inner.position;
+                let x = ((pos.x as f64 - origin.x as f64) * max_scale) as i64;
+                let y = ((pos.y as f64 - origin.y as f64) * max_scale) as i64;
+                image_util::place_rgba(&mut composite, &image.into_rgba8(), x, y);
+            };
+            place(first, region);
+            for worker in others {
+                let (image, region) = worker
+                    .join()
+                    .map_err(|_| Error::CaptureFailed("frame worker panicked".into()))??;
+                place(image, region);
+            }
+            Ok(composite.into())
         })
     }
 
@@ -1778,6 +1769,7 @@ impl WayshotConnection {
                     frame.format,
                     wl_shm::Format::Xbgr2101010
                         | wl_shm::Format::Abgr2101010
+                        | wl_shm::Format::Abgr8888
                         | wl_shm::Format::Argb8888
                         | wl_shm::Format::Xrgb8888
                         | wl_shm::Format::Xbgr8888

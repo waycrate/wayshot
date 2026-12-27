@@ -90,7 +90,12 @@ fn convert_bgr10_black_pixel_gives_black_output() {
     assert_eq!(data[0], 0); // B
     assert_eq!(data[1], 0); // G
     assert_eq!(data[2], 0); // R
-    assert_eq!(data[3], 255); // A always 255
+    assert_eq!(data[3], 0);
+    for a in 0..=3 {
+        data[3] = a << 6;
+        converter.convert_inplace(&mut data);
+        assert_eq!(data[3], a * 85);
+    }
 }
 
 #[test]

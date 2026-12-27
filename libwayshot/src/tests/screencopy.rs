@@ -284,3 +284,127 @@ fn dma_frame_guard_drop_destroys_buffer() {
     let guard = DMAFrameGuard { buffer };
     drop(guard);
 }
+
+#[test]
+fn cropped_rows_ignore_padding_and_keep_alpha() {
+    use crate::region::{Position, Region};
+    let region = |x, w| LogicalRegion {
+        inner: Region {
+            position: Position { x, y: -7 },
+            size: Size {
+                width: w,
+                height: 2,
+            },
+        },
+    };
+    for (format, expected) in [
+        (wl_shm::Format::Argb8888, [3, 2, 1, 4]),
+        (wl_shm::Format::Abgr8888, [1, 2, 3, 4]),
+        (wl_shm::Format::Xrgb8888, [3, 2, 1, 255]),
+        (wl_shm::Format::Xbgr8888, [1, 2, 3, 255]),
+    ] {
+        let mut f = make_frame_copy(format, 4, 2, false);
+        f.frame_format.size.width = 3;
+        f.logical_region = region(-12, 3);
+        #[allow(irrefutable_let_patterns)]
+        if let FrameData::Mmap(data) = &mut f.frame_data {
+            data[4..8].copy_from_slice(&[1, 2, 3, 4]);
+            data[20..24].copy_from_slice(&[1, 2, 3, 4]);
+        }
+        let area = region(-11, 1);
+        let (image, bounds) = f.read_region(area, 1.).unwrap().unwrap();
+        assert_eq!(bounds, area);
+        assert_eq!(image.as_bytes(), expected.repeat(2));
+        f.frame_format.stride = 4;
+        assert!(f.read_region(area, 1.).is_err());
+    }
+}
+
+#[test]
+fn y_invert_precedes_output_transform_and_x_is_opaque() {
+    use wl_output::Transform::*;
+    for t in [
+        Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270,
+    ] {
+        let mut f = make_frame_copy(wl_shm::Format::Xrgb8888, 3, 2, false);
+        f.transform = t;
+        #[allow(irrefutable_let_patterns)]
+        if let FrameData::Mmap(data) = &mut f.frame_data {
+            for i in 0..6 {
+                data[i * 4] = i as u8;
+            }
+        }
+        let a = f.get_image().unwrap();
+        f.transform = crate::image_util::invert_rows(t);
+        #[allow(irrefutable_let_patterns)]
+        if let FrameData::Mmap(data) = &mut f.frame_data {
+            for i in 0..12 {
+                data.swap(i, i + 12);
+            }
+        }
+        assert_eq!(a, f.get_image().unwrap());
+        assert!(a.as_bytes().chunks_exact(4).all(|p| p[3] == 255));
+    }
+}
+
+#[test]
+fn transformed_selections_match_full_frame_with_padding() {
+    use crate::region::{Position, Region};
+    use wl_output::Transform::*;
+    for transform in [
+        Normal, _90, _180, _270, Flipped, Flipped90, Flipped180, Flipped270,
+    ] {
+        let mut f = make_frame_copy(wl_shm::Format::Abgr8888, 13, 9, false);
+        f.frame_format.size.width = 12;
+        f.transform = transform;
+        #[allow(irrefutable_let_patterns)]
+        if let FrameData::Mmap(data) = &mut f.frame_data {
+            for (index, bytes) in data.chunks_exact_mut(4).enumerate() {
+                bytes.copy_from_slice(&[index as u8, 2, 3, 4]);
+            }
+        }
+        let full = image::DynamicImage::try_from(&f).unwrap();
+        for factor in [1., 1.5] {
+            let region = |dx, dy, width, height| LogicalRegion {
+                inner: Region {
+                    position: Position {
+                        x: dx - 15,
+                        y: dy - 4,
+                    },
+                    size: Size { width, height },
+                },
+            };
+            f.logical_region = region(
+                0,
+                0,
+                (f64::from(full.width()) / factor) as u32,
+                (f64::from(full.height()) / factor) as u32,
+            );
+            let selection = region(1, 3, 5, 3);
+            let (part, bounds) = f.read_region(selection, factor).unwrap().unwrap();
+            assert_eq!(selection, bounds);
+            assert_eq!(
+                part,
+                full.crop_imm(
+                    factor as u32,
+                    (factor * 3.) as u32,
+                    (factor * 5.) as u32,
+                    (factor * 3.) as u32
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn conversion_does_not_let_unaligned_padding_shift_ten_bit_samples() {
+    let mut frame = make_frame_copy(wl_shm::Format::Abgr2101010, 2, 2, false);
+    frame.frame_format.size.width = 1;
+    frame.frame_format.stride = 5;
+    #[allow(irrefutable_let_patterns)]
+    if let FrameData::Mmap(data) = &mut frame.frame_data {
+        data[..10].copy_from_slice(&[255, 3, 0, 64, 42, 0, 0, 240, 191, 77]);
+    }
+    let image = frame.get_image().unwrap();
+    assert_eq!(image.as_bytes(), [255, 0, 0, 85, 0, 0, 255, 170]);
+}

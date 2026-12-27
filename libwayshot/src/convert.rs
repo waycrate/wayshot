@@ -7,7 +7,9 @@ pub trait Convert {
 }
 
 #[derive(Default)]
-struct ConvertBGR10 {}
+struct ConvertBGR10 {
+    alpha: bool,
+}
 
 #[derive(Default)]
 struct ConvertNone {}
@@ -27,9 +29,9 @@ pub fn create_converter(format: wl_shm::Format) -> Option<Box<dyn Convert>> {
     match format {
         wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888 => Some(Box::<ConvertNone>::default()),
         wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888 => Some(Box::<ConvertRGB8>::default()),
-        wl_shm::Format::Xbgr2101010 | wl_shm::Format::Abgr2101010 => {
-            Some(Box::<ConvertBGR10>::default())
-        }
+        wl_shm::Format::Xbgr2101010 | wl_shm::Format::Abgr2101010 => Some(Box::new(ConvertBGR10 {
+            alpha: format == wl_shm::Format::Abgr2101010,
+        })),
         wl_shm::Format::Bgr888 => Some(Box::<ConvertBGR888>::default()),
         _ => None,
     }
@@ -68,7 +70,11 @@ impl Convert for ConvertBGR10 {
             chunk[0] = b;
             chunk[1] = g;
             chunk[2] = r;
-            chunk[3] = 255;
+            chunk[3] = if self.alpha {
+                (pixel >> 30) as u8 * 85
+            } else {
+                255
+            };
         }
         ColorType::Rgba8
     }

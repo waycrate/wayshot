@@ -19,7 +19,7 @@ use wayland_client::protocol::{
 use crate::{
     Error, Result,
     convert::create_converter,
-    region::{LogicalRegion, Size},
+    region::{EmbeddedRegion, LogicalRegion, Size},
 };
 
 pub struct FrameGuard {
@@ -110,7 +110,27 @@ impl FrameCopy {
                 let FrameData::Mmap(raw) = &mut self.frame_data else {
                     return Err(Error::InvalidColor);
                 };
-                converter.convert_inplace(raw)
+                let stride = self.frame_format.stride as usize;
+                let bpp = if self.frame_format.format == Format::Bgr888 {
+                    3
+                } else {
+                    4
+                };
+                let width = (self.frame_format.size.width as usize)
+                    .checked_mul(bpp)
+                    .ok_or(Error::BufferTooSmall)?;
+                if stride == 0 || width > stride || self.frame_format.byte_size() > raw.len() as u64
+                {
+                    return Err(Error::BufferTooSmall);
+                }
+                let mut color = self.frame_color_type;
+                for row in raw
+                    .chunks_exact_mut(stride)
+                    .take(self.frame_format.size.height as usize)
+                {
+                    color = converter.convert_inplace(&mut row[..width]);
+                }
+                color
             }
             _ => {
                 tracing::error!("Unsupported buffer format: {:?}", self.frame_format.format);
@@ -126,7 +146,124 @@ impl FrameCopy {
         Ok(frame_color_type)
     }
 
+    /// Copy only visible pixels out of SHM. The X byte is padding, not alpha.
+    /// Work in transformed coordinates so a small selection stays small.
+    pub(crate) fn read_region(
+        &self,
+        selection: LogicalRegion,
+        scale: f64,
+    ) -> Result<Option<(DynamicImage, LogicalRegion)>> {
+        let fmt = self.frame_format;
+        if self.color_converted
+            || !matches!(
+                fmt.format,
+                Format::Argb8888 | Format::Xrgb8888 | Format::Abgr8888 | Format::Xbgr8888
+            )
+        {
+            return Ok(None);
+        }
+        let logical = self.logical_region.inner.size;
+        let (w, h) = self.image_shape();
+        if logical.width == 0 || logical.height == 0 || w == 0 || h == 0 {
+            return Ok(None);
+        }
+        let factor = f64::from(w) / f64::from(logical.width);
+        if factor != f64::from(h) / f64::from(logical.height) {
+            return Ok(None);
+        }
+        let region = if scale == factor {
+            selection
+        } else if factor == 1.0 && scale == 2.0 {
+            crate::image_util::padded_region(self.logical_region, selection)
+        } else if factor.fract() == 0.0 {
+            self.logical_region
+        } else {
+            return Ok(None);
+        };
+        let Some(area) = EmbeddedRegion::new(region, self.logical_region) else {
+            return Ok(None);
+        };
+        // Match the compositor placement and output size truncation exactly.
+        // Avoid independent rounding of the far edges of fractional intersections.
+        if factor.fract() != 0.0 && area.logical() != selection {
+            return Ok(None);
+        }
+        let width = (f64::from(area.inner.size.width) * factor) as u32;
+        let height = (f64::from(area.inner.size.height) * factor) as u32;
+        let x = (f64::from(area.inner.position.x) * factor) as usize;
+        let y = (f64::from(area.inner.position.y) * factor) as usize;
+        if x.saturating_add(width as usize) > w as usize
+            || y.saturating_add(height as usize) > h as usize
+        {
+            return Ok(None);
+        }
+        let stride = fmt.stride as usize;
+        #[cfg_attr(not(feature = "dmabuf"), allow(irrefutable_let_patterns))]
+        let FrameData::Mmap(bytes) = &self.frame_data else {
+            return Ok(None);
+        };
+        if u64::from(fmt.stride) < u64::from(fmt.size.width) * 4
+            || fmt.byte_size() > bytes.len() as u64
+        {
+            return Err(Error::BufferTooSmall);
+        }
+        let mut rgba = Vec::<[u8; 4]>::with_capacity(width as usize * height as usize);
+        use wl_output::Transform;
+        if self.transform == Transform::Normal {
+            for line in bytes.chunks_exact(stride).skip(y).take(height as usize) {
+                let pixels = &line.as_chunks::<4>().0[x..x + width as usize];
+                match fmt.format {
+                    Format::Abgr8888 => rgba.extend_from_slice(pixels),
+                    Format::Xbgr8888 => {
+                        rgba.extend(pixels.iter().map(|&[r, g, b, _]| [r, g, b, 255]))
+                    }
+                    Format::Argb8888 => {
+                        rgba.extend(pixels.iter().map(|&[b, g, r, a]| [r, g, b, a]))
+                    }
+                    Format::Xrgb8888 => {
+                        rgba.extend(pixels.iter().map(|&[b, g, r, _]| [r, g, b, 255]))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        } else {
+            // Invert pixel_position for just the requested rows. Keep row
+            // padding out of the coordinates and convert channels as we read.
+            let w = fmt.size.width as usize;
+            let h = fmt.size.height as usize;
+            for j in y..y + height as usize {
+                rgba.extend((x..x + width as usize).map(|i| {
+                    let (u, v) = match self.transform {
+                        Transform::_90 => (j, h - 1 - i),
+                        Transform::_180 => (w - 1 - i, h - 1 - j),
+                        Transform::_270 => (w - 1 - j, i),
+                        Transform::Flipped => (w - 1 - i, j),
+                        Transform::Flipped90 => (j, i),
+                        Transform::Flipped180 => (i, h - 1 - j),
+                        Transform::Flipped270 => (w - 1 - j, h - 1 - i),
+                        _ => unreachable!(),
+                    };
+                    let pos = v * stride + 4 * u;
+                    let [a, b, c, d] = bytes[pos..pos + 4].try_into().unwrap();
+                    match fmt.format {
+                        Format::Abgr8888 => [a, b, c, d],
+                        Format::Xbgr8888 => [a, b, c, 255],
+                        Format::Argb8888 => [c, b, a, d],
+                        Format::Xrgb8888 => [c, b, a, 255],
+                        _ => unreachable!(),
+                    }
+                }));
+            }
+        }
+        let image = RgbaImage::from_raw(width, height, rgba.into_flattened())
+            .ok_or(Error::BufferTooSmall)?;
+        Ok(Some((image.into(), area.logical())))
+    }
+
     pub(crate) fn get_image(&mut self) -> Result<DynamicImage, Error> {
+        if let Some((image, _)) = self.read_region(self.logical_region, 1.0)? {
+            return Ok(image);
+        }
         self.convert_color_inplace()?;
         let image: DynamicImage = (&*self).try_into()?;
         Ok(image)
@@ -156,6 +293,22 @@ impl FrameCopy {
             #[cfg(feature = "dmabuf")]
             FrameData::GBMBo(_) => unimplemented!("it is still not used, and todo"),
         }
+    }
+
+    fn rows(&self, bpp: usize) -> Result<impl Iterator<Item = &[u8]>> {
+        let fmt = self.frame_format;
+        let stride = fmt.stride as usize;
+        let width = (fmt.size.width as usize)
+            .checked_mul(bpp)
+            .ok_or(Error::BufferTooSmall)?;
+        if stride == 0 || width > stride || fmt.byte_size() > self.data().len() as u64 {
+            return Err(Error::BufferTooSmall);
+        }
+        Ok(self
+            .data()
+            .chunks_exact(stride)
+            .take(fmt.size.height as usize)
+            .map(move |line| &line[..width]))
     }
 
     fn pixel_position(&self, index: usize) -> (u32, u32) {
@@ -190,11 +343,18 @@ impl FrameCopy {
     fn allocate_image_rgba8(&self) -> Result<DynamicImage> {
         let (width, height) = self.image_shape();
         let mut img = RgbaImage::new(width, height);
-        for (index, pixel) in self.data().chunks(4).enumerate() {
+        for (index, pixel) in self
+            .rows(4)?
+            .flat_map(|row| row.as_chunks::<4>().0)
+            .enumerate()
+        {
             let r = pixel[0];
             let g = pixel[1];
             let b = pixel[2];
-            let a = pixel[3];
+            let a = match self.frame_format.format {
+                Format::Xrgb8888 | Format::Xbgr8888 => 255,
+                _ => pixel[3],
+            };
             let (x, y) = self.pixel_position(index);
             // NOTE: Maybe wm side will sent dirty data
             // Try to fix https://github.com/waycrate/wayshot/issues/458
@@ -210,7 +370,11 @@ impl FrameCopy {
     fn allocate_image_rgb8(&self) -> Result<DynamicImage> {
         let (width, height) = self.image_shape();
         let mut img = RgbImage::new(width, height);
-        for (index, pixel) in self.data().chunks(3).enumerate() {
+        for (index, pixel) in self
+            .rows(3)?
+            .flat_map(|row| row.as_chunks::<3>().0)
+            .enumerate()
+        {
             let r = pixel[0];
             let g = pixel[1];
             let b = pixel[2];
