@@ -579,14 +579,21 @@ impl WayshotConnection {
 
     fn capture_output_frame_shm_from_file(
         &self,
-        output: &WlOutput,
+        output: &OutputInfo,
         cursor_overlay: bool,
         file: &File,
         capture_region: Option<EmbeddedRegion>,
     ) -> Result<(FrameFormat, FrameGuard)> {
-        let (state, frame, frame_format) =
-            self.capture_output_frame_get_state_shm(output, cursor_overlay as i32, capture_region)?;
+        let (mut state, frame, frame_format) = self.capture_output_frame_get_state_shm(
+            &output.wl_output,
+            cursor_overlay as i32,
+            capture_region,
+        )?;
 
+        if matches!(frame, WayshotFrame::WlrScreenshot(_)) {
+            // Apply any Y-invert event to the transform supplied by the caller.
+            state.transform = Some(output.transform);
+        }
         file.set_len(frame_format.byte_size())?;
 
         let frame_guard = self.image_copy_frame_inner(state, frame, frame_format, file)?;
@@ -763,12 +770,6 @@ impl WayshotConnection {
                 ))?;
 
         tracing::debug!("Capturing output(shm buffer)...");
-        // wlr supplies a Y-invert flag relative to the output transform.
-        state.transform = self
-            .get_all_outputs()
-            .iter()
-            .find(|info| info.wl_output == *output)
-            .map(|info| info.transform);
         let frame = if let Some(embedded_region) = capture_region {
             screencopy_manager.capture_output_region(
                 cursor_overlay,
@@ -1245,7 +1246,7 @@ impl WayshotConnection {
         let mem_file = File::from(fd);
 
         let (frame_format, frame_guard) = self.capture_output_frame_shm_from_file(
-            &output_info.wl_output,
+            output_info,
             cursor_overlay,
             &mem_file,
             capture_region,

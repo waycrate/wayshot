@@ -113,3 +113,27 @@ fn dmabuf_capture_errors_cleanly_without_a_dmabuf_capable_connection() {
     let result = conn.capture_target_frame_dmabuf(&target, false, None);
     assert!(matches!(result, Err(crate::Error::NoDMAStateError)));
 }
+
+#[test]
+fn wlr_uses_the_callers_output_transform() {
+    use wayland_client::protocol::wl_output::Transform;
+    if skip_without_compositor() {
+        return;
+    }
+    let mut conn = WayshotConnection::new().unwrap();
+    if conn.registers.screencopy_manager.is_none() {
+        return;
+    }
+    conn.registers.image_copy_capture_manager = None;
+    conn.check_ext_image_copy_protocols();
+    let mut out = conn.get_all_outputs()[0].clone();
+    out.transform = match out.transform {
+        Transform::_90 | Transform::Flipped90 => Transform::_270,
+        _ => Transform::_90,
+    };
+    let (frame, _) = conn.capture_frame_copy(&out, false, None).unwrap();
+    assert!(
+        frame.transform == out.transform
+            || frame.transform == crate::image_util::invert_rows(out.transform)
+    );
+}
