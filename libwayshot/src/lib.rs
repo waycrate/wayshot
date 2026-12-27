@@ -228,7 +228,11 @@ impl WayshotConnection {
     fn check_ext_image_copy_protocols(&mut self) {
         self.image_copy_support = self.registers.image_copy_capture_manager.is_some()
     }
-    fn init_bindings(conn: &Connection, globals: &GlobalList) -> Result<WayshotRegisters> {
+    fn init_bindings(
+        conn: &Connection,
+        globals: &GlobalList,
+        list_windows: bool,
+    ) -> Result<WayshotRegisters> {
         let layer_event_queue: EventQueue<LayerShellState> =
             conn.new_event_queue::<LayerShellState>();
         let capture_event_queue = conn.new_event_queue::<CaptureFrameState>();
@@ -248,9 +252,13 @@ impl WayshotConnection {
             }
         };
 
-        let toplevel_list = globals
-            .bind::<ExtForeignToplevelListV1, _, _>(&capture_event_queue.handle(), 1..=1, ())
-            .ok();
+        let toplevel_list = if list_windows {
+            globals
+                .bind::<ExtForeignToplevelListV1, _, _>(&capture_event_queue.handle(), 1..=1, ())
+                .ok()
+        } else {
+            None
+        };
         let layer_shell = globals
             .bind::<ZwlrLayerShellV1, _, _>(&layer_event_queue.handle(), 1..=1, ())
             .ok();
@@ -313,8 +321,20 @@ impl WayshotConnection {
 
     /// Recommended if you already have a [`wayland_client::Connection`].
     pub fn from_connection(conn: Connection) -> Result<Self> {
+        Self::connect(conn, true)
+    }
+
+    /// Connect for output capture without subscribing to window metadata.
+    ///
+    /// This connection never enumerates toplevels, even on refresh. Use
+    /// [Self::new] when window selection or listing is needed.
+    pub fn for_outputs() -> Result<Self> {
+        Self::connect(Connection::connect_to_env()?, false)
+    }
+
+    fn connect(conn: Connection, list_windows: bool) -> Result<Self> {
         let (globals, _) = registry_queue_init::<WayshotState>(&conn)?;
-        let registers = Self::init_bindings(&conn, &globals)?;
+        let registers = Self::init_bindings(&conn, &globals, list_windows)?;
 
         let mut initial_state = Self {
             conn,
@@ -332,8 +352,10 @@ impl WayshotConnection {
         initial_state.check_ext_image_copy_protocols();
         initial_state.check_toplevel_protocols();
 
-        initial_state.refresh_outputs()?;
-        let _ = initial_state.refresh_toplevels();
+        initial_state.load_outputs(true)?;
+        if list_windows {
+            let _ = initial_state.refresh_toplevels();
+        }
 
         Ok(initial_state)
     }
@@ -407,7 +429,7 @@ impl WayshotConnection {
         device_path: P,
     ) -> Result<Self> {
         let (globals, evq) = registry_queue_init::<WayshotState>(&conn)?;
-        let registers = Self::init_bindings(&conn, &globals)?;
+        let registers = Self::init_bindings(&conn, &globals, true)?;
         let linux_dmabuf =
             globals.bind(&evq.handle(), 4..=ZwpLinuxDmabufV1::interface().version, ())?;
         let gpu = dispatch::Card::open(device_path)?;
@@ -453,7 +475,10 @@ impl WayshotConnection {
 
     /// refresh the outputs, to get new outputs
     pub fn refresh_outputs(&mut self) -> Result<()> {
-        // Connecting to wayland environment.
+        self.load_outputs(false)
+    }
+
+    fn load_outputs(&mut self, initial: bool) -> Result<()> {
         let mut state = OutputCaptureState {
             outputs: Vec::new(),
         };
@@ -462,9 +487,20 @@ impl WayshotConnection {
         let qh = event_queue.handle();
         let zxdg_output_manager = &self.registers.zxdg_output_manager;
 
-        // Fetch all outputs; when their names arrive, add them to the list
-        let _ = self.conn.display().get_registry(&qh, ());
-        event_queue.roundtrip(&mut state)?;
+        if initial {
+            // registry_queue_init has just completed a round trip. Bind outputs
+            // from that snapshot and batch their metadata requests.
+            self.globals.contents().with_list(|globals| {
+                for global in globals {
+                    if global.interface == "wl_output" && global.version >= 4 {
+                        state.bind_output(self.globals.registry(), global.name, &qh);
+                    }
+                }
+            });
+        } else {
+            let _ = self.conn.display().get_registry(&qh, ());
+            event_queue.roundtrip(&mut state)?;
+        }
 
         // We loop over each output and request its position data.
         let xdg_outputs: Vec<ZxdgOutputV1> = state

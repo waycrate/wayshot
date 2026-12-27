@@ -75,6 +75,25 @@ pub struct OutputCaptureState {
     pub outputs: Vec<OutputInfo>,
 }
 
+impl OutputCaptureState {
+    pub(super) fn bind_output(
+        &mut self,
+        wl_registry: &WlRegistry,
+        name: u32,
+        qh: &QueueHandle<Self>,
+    ) {
+        let output = wl_registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, ());
+        self.outputs.push(OutputInfo {
+            wl_output: output,
+            name: "".to_string(),
+            description: String::new(),
+            transform: wl_output::Transform::Normal,
+            physical_size: Size::default(),
+            logical_region: LogicalRegion::default(),
+        });
+    }
+}
+
 impl Dispatch<WlRegistry, ()> for OutputCaptureState {
     #[tracing::instrument(skip(wl_registry, qh), ret, level = "trace")]
     fn event(
@@ -97,15 +116,7 @@ impl Dispatch<WlRegistry, ()> for OutputCaptureState {
             && interface == "wl_output"
         {
             if version >= 4 {
-                let output = wl_registry.bind::<wl_output::WlOutput, _, _>(name, 4, qh, ());
-                state.outputs.push(OutputInfo {
-                    wl_output: output,
-                    name: "".to_string(),
-                    description: String::new(),
-                    transform: wl_output::Transform::Normal,
-                    physical_size: Size::default(),
-                    logical_region: LogicalRegion::default(),
-                });
+                state.bind_output(wl_registry, name, qh);
             } else {
                 tracing::error!("Ignoring a wl_output with version < 4.");
             }

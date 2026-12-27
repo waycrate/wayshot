@@ -72,7 +72,14 @@ fn main() -> Result<()> {
 
     let settings = AppSettings::resolve(&cli, &config);
 
-    let connection = WayshotConnection::new()?;
+    let connection = match &settings.command {
+        Command::ListToplevels
+        | Command::ListToplevelsJson
+        | Command::Screenshot(
+            screenshot::CaptureMode::Toplevel(_) | screenshot::CaptureMode::ChooseToplevel,
+        ) => WayshotConnection::new()?,
+        _ => WayshotConnection::for_outputs()?,
+    };
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
 

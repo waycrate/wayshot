@@ -126,3 +126,33 @@ fn screenshot_all_produces_a_non_empty_image() {
     assert!(image.width() > 0);
     assert!(image.height() > 0);
 }
+
+#[test]
+fn output_only_connection_matches_refresh_without_binding_toplevels() {
+    if skip_without_compositor() {
+        return;
+    }
+    let mut conn = WayshotConnection::for_outputs().unwrap();
+    assert!(conn.registers.toplevel_list.is_none());
+    let snapshot = |conn: &WayshotConnection| {
+        conn.get_all_outputs()
+            .iter()
+            .map(|o| {
+                (
+                    o.name.clone(),
+                    o.description.clone(),
+                    o.logical_region,
+                    o.physical_size,
+                    o.transform,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = snapshot(&conn);
+    assert!(!initial.is_empty());
+    assert!(initial.iter().all(|o| !o.0.is_empty()));
+    conn.refresh_outputs().unwrap();
+    assert_eq!(snapshot(&conn), initial);
+    conn.refresh_toplevels().unwrap();
+    assert!(conn.get_all_toplevels().is_empty());
+}
