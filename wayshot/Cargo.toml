@@ -85,6 +85,8 @@ flate2 = "1.1"
 eyre = "0.6"
 
 [dependencies]
+png = "0.18"
+fdeflate = "0.3.7"
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
 

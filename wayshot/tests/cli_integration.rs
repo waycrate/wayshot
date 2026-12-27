@@ -244,3 +244,26 @@ fn clipboard_flag_does_not_hang_when_stdout_is_piped() {
         ),
     }
 }
+
+#[cfg(all(unix, feature = "notifications"))]
+#[test]
+fn small_png_propagates_a_broken_stdout_on_flush() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    if !compositor_available() {
+        return;
+    }
+    // A tiny PNG fits in BufWriter. Dropping it would silently lose EPIPE.
+    let config = std::env::temp_dir().join(format!("wayshot-{}-missing.toml", std::process::id()));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wayshot"));
+    cmd.arg("--config")
+        .arg(config)
+        .args(["--encoding", "png", "--silent", "-G", "0,0 1x1", "-"]);
+    let control = cmd.output().unwrap();
+    assert!(control.status.success());
+    assert!(control.stdout.len() < 8192);
+    let (reader, writer) = UnixStream::pair().unwrap();
+    drop(reader);
+    let failed = cmd.stdout(OwnedFd::from(writer)).output().unwrap();
+    assert!(!failed.status.success());
+}

@@ -143,7 +143,7 @@ fn main() -> Result<()> {
             let result = screenshot::capture(&connection, &mode, settings.cursor, settings.freeze);
             match result {
                 Ok((image_buffer, shot_result)) => {
-                    let encoded = utils::encode_image(
+                    let encoded = utils::encode_for_output(
                         &image_buffer,
                         settings.encoding,
                         &settings.jxl,
@@ -152,16 +152,17 @@ fn main() -> Result<()> {
                     .map_err(|e| eyre::eyre!("Failed to encode image: {e}"))?;
 
                     if let Some(ref f) = settings.file {
-                        std::fs::write(f, &encoded)?;
+                        encoded.write_to(std::fs::File::create(f)?)?;
                     }
 
                     if settings.stdout_print {
-                        writer.write_all(&encoded)?;
+                        encoded.write_to(&mut writer)?;
+                        writer.flush()?;
                     }
 
                     #[cfg(feature = "clipboard")]
                     if settings.clipboard {
-                        clipboard::copy_to_clipboard(encoded, settings.encoding)?;
+                        clipboard::copy_to_clipboard(encoded.into_bytes()?, settings.encoding)?;
                     }
 
                     #[cfg(feature = "notifications")]

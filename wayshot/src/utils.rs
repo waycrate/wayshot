@@ -344,9 +344,118 @@ pub fn get_full_file_name(path: &Path, filename_format: &str, encoding: Encoding
 
 // ─── Image encoding ───────────────────────────────────────────────────────────
 
+/// Keep stored PNG data separate from the container until writing to
+/// the chosen destination. Only the clipboard requires contiguous bytes.
+pub enum EncodedImage {
+    Bytes(Vec<u8>),
+    StoredPng {
+        width: u32,
+        height: u32,
+        idat: Vec<u8>,
+    },
+}
+
+impl EncodedImage {
+    pub fn write_to(&self, mut out: impl std::io::Write) -> std::io::Result<()> {
+        match self {
+            Self::Bytes(bytes) => {
+                out.write_all(bytes)?;
+            }
+            Self::StoredPng {
+                width,
+                height,
+                idat,
+            } => {
+                let mut encoder = png::Encoder::new(out, *width, *height);
+                encoder.set_color(png::ColorType::Rgb);
+                let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
+                for chunk in idat.chunks(i32::MAX as usize) {
+                    writer
+                        .write_chunk(png::chunk::IDAT, chunk)
+                        .map_err(std::io::Error::other)?;
+                }
+                writer.finish().map_err(std::io::Error::other)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "clipboard"))]
+    pub fn into_bytes(self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes),
+            Self::StoredPng { ref idat, .. } => {
+                let mut bytes = Vec::with_capacity(idat.len() + 64);
+                self.write_to(&mut bytes)?;
+                Ok(bytes)
+            }
+        }
+    }
+}
+
+/// Encode a screenshot once, even when emitting to several destinations.
+pub fn encode_for_output(
+    image: &DynamicImage,
+    encoding: EncodingFormat,
+    jxl: &Jxl,
+    png: &Png,
+) -> Result<EncodedImage, Box<dyn std::error::Error>> {
+    if encoding == EncodingFormat::Png
+        && let Some(rgba) = image.as_rgba8()
+        && matches!(
+            png.get_compression(),
+            CompressionType::Default | CompressionType::Uncompressed | CompressionType::Level(0)
+        )
+        && rgba.width() != 0
+        && rgba.height() != 0
+        && rgba.pixels().all(|p| p[3] == 255)
+    {
+        return encode_opaque_png(rgba, png);
+    }
+    encode_image(image, encoding, jxl, png).map(EncodedImage::Bytes)
+}
+
+fn encode_opaque_png(
+    rgba: &image::RgbaImage,
+    png: &Png,
+) -> Result<EncodedImage, Box<dyn std::error::Error>> {
+    use fdeflate::StoredOnlyCompressor;
+    use image::ImageEncoder;
+
+    let (width, height) = rgba.dimensions();
+    let pixels = rgba.as_raw().as_chunks::<4>().0;
+    let pack = |dest: &mut [u8], src: &[[u8; 4]]| {
+        for (out, &[r, g, b, _]) in dest.as_chunks_mut::<3>().0.iter_mut().zip(src) {
+            *out = [r, g, b];
+        }
+    };
+    if matches!(png.get_compression(), CompressionType::Default) {
+        let mut rgb = vec![0; pixels.len() * 3];
+        pack(&mut rgb, pixels);
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(&mut bytes, png.get_compression(), png.get_filter())
+            .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)?;
+        return Ok(EncodedImage::Bytes(bytes));
+    }
+
+    // As in png's NoCompression path, each stored scanline starts with a
+    // zero filter byte. Pack one row at a time without a full RGB image.
+    let row_len = width as usize * 3 + 1;
+    let len = StoredOnlyCompressor::<()>::compressed_size(row_len * height as usize);
+    let mut zlib = StoredOnlyCompressor::new(Cursor::new(Vec::with_capacity(len)))?;
+    let mut row = vec![0; row_len];
+    for src in pixels.chunks_exact(width as usize) {
+        pack(&mut row[1..], src);
+        zlib.write_data(&row)?;
+    }
+    Ok(EncodedImage::StoredPng {
+        width,
+        height,
+        idat: zlib.finish()?.into_inner(),
+    })
+}
+
 /// Encode `image` to raw bytes using the given format and per-format config.
-///
-/// This is the single encoding path used for file output, stdout, and clipboard.
 pub fn encode_image(
     image: &DynamicImage,
     encoding: EncodingFormat,

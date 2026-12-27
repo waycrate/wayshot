@@ -380,3 +380,66 @@ fn print_completions_does_not_panic_for_every_shell() {
         utils::print_completions(shell);
     }
 }
+
+#[test]
+fn png_strips_only_an_entirely_opaque_alpha_plane() {
+    for a in [0, 21, 255] {
+        let src = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(13, 5, |x, y| {
+            image::Rgba([0, x as u8, y as u8, if x == 12 && y == 4 { a } else { 255 }])
+        }));
+        let bytes =
+            utils::encode_for_output(&src, EncodingFormat::Png, &Jxl::default(), &Png::default())
+                .unwrap()
+                .into_bytes()
+                .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(decoded.color().has_alpha(), a != 255);
+        assert_eq!(decoded.into_rgba8(), src.into_rgba8());
+    }
+}
+
+#[test]
+fn stored_png_handles_odd_rows_and_multiple_deflate_blocks() {
+    let png = Png {
+        compression: Some(crate::config::PngCompression::Named("none".into())),
+        filter: None,
+    };
+    for alpha in [0, 127, 255] {
+        let src = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(641, 107, |x, y| {
+            image::Rgba([
+                x as u8,
+                y as u8,
+                7,
+                if x == 640 && y == 106 { alpha } else { 255 },
+            ])
+        }));
+        let encoded =
+            utils::encode_for_output(&src, EncodingFormat::Png, &Jxl::default(), &png).unwrap();
+        // A short sink must fail even if the error occurs after the header.
+        assert!(encoded.write_to(&mut [0u8; 64][..]).is_err());
+        let mut bytes = Vec::new();
+        encoded.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes, encoded.into_bytes().unwrap());
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(decoded.color().has_alpha(), alpha != 255);
+        assert_eq!(decoded.into_rgba8(), src.into_rgba8());
+    }
+}
+
+#[test]
+fn png_other_compression_levels_keep_the_configured_encoder() {
+    for level in [1, 4, 9] {
+        let png = Png {
+            compression: Some(crate::config::PngCompression::Level(level)),
+            filter: Some("paeth".into()),
+        };
+        let image = sample_image();
+        let bytes = utils::encode_for_output(&image, EncodingFormat::Png, &Jxl::default(), &png)
+            .unwrap()
+            .into_bytes()
+            .unwrap();
+        let reference =
+            utils::encode_image(&image, EncodingFormat::Png, &Jxl::default(), &png).unwrap();
+        assert_eq!(bytes, reference);
+    }
+}
