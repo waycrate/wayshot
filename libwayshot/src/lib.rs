@@ -490,13 +490,17 @@ impl WayshotConnection {
         if initial {
             // registry_queue_init has just completed a round trip. Bind outputs
             // from that snapshot and batch their metadata requests.
-            self.globals.contents().with_list(|globals| {
-                for global in globals {
-                    if global.interface == "wl_output" && global.version >= 4 {
-                        state.bind_output(self.globals.registry(), global.name, &qh);
-                    }
-                }
+            // Release the global list lock before sending requests on a shared connection.
+            let names = self.globals.contents().with_list(|globals| {
+                globals
+                    .iter()
+                    .filter(|g| g.interface == "wl_output" && g.version >= 4)
+                    .map(|g| g.name)
+                    .collect::<Vec<_>>()
             });
+            for name in names {
+                state.bind_output(self.globals.registry(), name, &qh);
+            }
         } else {
             let _ = self.conn.display().get_registry(&qh, ());
             event_queue.roundtrip(&mut state)?;

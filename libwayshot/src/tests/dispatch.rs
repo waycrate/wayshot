@@ -282,6 +282,20 @@ fn wl_output_mode_event_sets_physical_size() {
         &conn,
         &qh,
     );
+    // A monitor can advertise an inactive preferred mode after the current one.
+    <OutputCaptureState as Dispatch<WlOutput, ()>>::event(
+        &mut state,
+        &wl_output,
+        wl_output::Event::Mode {
+            flags: WEnum::Value(wl_output::Mode::Preferred),
+            width: 3840,
+            height: 2160,
+            refresh: 60000,
+        },
+        &(),
+        &conn,
+        &qh,
+    );
     assert_eq!(state.outputs[0].physical_size.width, 1920);
     assert_eq!(state.outputs[0].physical_size.height, 1080);
     std::mem::forget(state);

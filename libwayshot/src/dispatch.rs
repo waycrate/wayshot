@@ -152,7 +152,12 @@ impl Dispatch<WlOutput, ()> for OutputCaptureState {
             wl_output::Event::Description { description } => {
                 output.description = description;
             }
-            wl_output::Event::Mode { width, height, .. } => {
+            wl_output::Event::Mode {
+                flags: Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => {
                 output.physical_size = Size {
                     width: width as u32,
                     height: height as u32,
