@@ -40,11 +40,88 @@ pub(crate) fn resize_image_buffer(
         return image;
     }
 
+    if scaling_left == 2.0
+        && image.width() >= 6
+        && image.height() >= 6
+        && let Some(rgba) = image.as_rgba8()
+    {
+        return double_rgba(rgba).into();
+    }
     let new_width = (image.width() as f64 * scaling_left).round() as u32;
     let new_height = (image.height() as f64 * scaling_left).round() as u32;
     let filter = resize_filter_for_scale(max_scale, scaling_left);
     tracing::debug!("Resizing image to {new_width}x{new_height} with {filter:?}");
     image::imageops::resize(&image, new_width, new_height, filter).into()
+}
+
+/// At exactly 2x there are only two fractional sample positions. Precompute
+/// their normalized Lanczos3 weights including clipped borders. Match image's
+/// f32 accumulation order, but keep just one row of intermediates per worker.
+fn double_rgba(src: &image::RgbaImage) -> image::RgbaImage {
+    let (width, height) = (src.width() as usize, src.height() as usize);
+    let taps = |input: usize| {
+        (0..2 * input)
+            .map(|out| {
+                let center = (out as f32 + 0.5) * 0.5 - 0.5;
+                let start = ((center - 3.).ceil() as usize).min(input - 6);
+                let sinc = |x: f32| {
+                    let a = x * std::f32::consts::PI;
+                    a.sin() / a
+                };
+                let weights: [f32; 6] = std::array::from_fn(|i| {
+                    let x = (start + i) as f32 - center;
+                    if x.abs() < 3. {
+                        sinc(x) * sinc(x / 3.)
+                    } else {
+                        0.
+                    }
+                });
+                let sum: f32 = weights.iter().sum();
+                (start, weights.map(|w| w / sum))
+            })
+            .collect::<Vec<_>>()
+    };
+    let (xt, yt) = (taps(width), taps(height));
+    let mut result = image::RgbaImage::new(src.width() * 2, src.height() * 2);
+    let source = src.as_raw();
+    let render = |output: &mut [u8], start: usize| {
+        let mut row = vec![0f32; width * 4];
+        for (line, &(y, weights)) in output.chunks_exact_mut(8 * width).zip(&yt[start..]) {
+            row.fill(0.);
+            for (sy, w) in source[y * width * 4..].chunks_exact(width * 4).zip(weights) {
+                for (dst, &channel) in row.iter_mut().zip(sy) {
+                    *dst += f32::from(channel) * w;
+                }
+            }
+            let values = row.as_chunks::<4>().0;
+            for (pixel, &(x, weights)) in line.as_chunks_mut::<4>().0.iter_mut().zip(&xt) {
+                let mut rgba = [0f32; 4];
+                for (sample, w) in values[x..x + 6].iter().zip(weights) {
+                    for c in 0..4 {
+                        rgba[c] += sample[c] * w;
+                    }
+                }
+                *pixel = rgba.map(|v| v.round() as u8);
+            }
+        }
+    };
+    let workers = if width * height < 65536 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+    };
+    let rows = (2 * height).div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut tiles = result.chunks_mut(rows * width * 8);
+        let first = tiles.next().expect("nonempty input");
+        for (index, tile) in tiles.enumerate() {
+            scope.spawn(move || render(tile, (index + 1) * rows));
+        }
+        render(first, 0);
+    });
+    result
 }
 
 /// Crop a 1x frame before a 2x upscale, retaining enough pixels for the

@@ -130,3 +130,30 @@ fn cropped_upscale_leaves_other_scale_ratios_unchanged() {
         assert_eq!((image.width(), image.height()), (32, 32));
     }
 }
+
+#[test]
+fn twofold_resize_matches_reference_including_edges_and_alpha() {
+    for (width, height) in [(1, 7), (6, 6), (7, 8), (33, 53), (321, 255), (519, 21)] {
+        let mut seed = 7u32;
+        let image: DynamicImage = RgbaImage::from_fn(width, height, |_, _| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgba(seed.to_ne_bytes())
+        })
+        .into();
+        let reference = image::imageops::resize(
+            &image,
+            2 * width,
+            2 * height,
+            image::imageops::FilterType::Lanczos3,
+        );
+        let actual = resize_image_buffer(image, Size { width, height }, 2.);
+        assert_eq!((actual.width(), actual.height()), (2 * width, 2 * height));
+        let mismatches = actual
+            .as_bytes()
+            .iter()
+            .zip(reference.as_raw())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(mismatches, 0, "{width}x{height}");
+    }
+}
