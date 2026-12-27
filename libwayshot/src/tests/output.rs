@@ -407,3 +407,63 @@ fn output_info_as_ref_returns_wl_output() {
     assert!(std::ptr::eq(wl_ref, &output_info.wl_output));
     mem::forget(output_info);
 }
+
+#[test]
+fn portrait_scale_uses_rotated_dimensions() {
+    let mut o = make_output_info(
+        "rotated",
+        "",
+        Size {
+            width: 1920,
+            height: 1080,
+        },
+        LogicalRegion {
+            inner: Region {
+                position: Position::default(),
+                size: Size {
+                    width: 540,
+                    height: 960,
+                },
+            },
+        },
+    );
+    o.transform = wayland_client::protocol::wl_output::Transform::_90;
+    assert_eq!(o.scale(), 2.);
+}
+
+#[test]
+fn bounded_region_requires_an_aligned_grid_and_includes_filter_edges() {
+    use crate::EmbeddedRegion;
+    use wayland_client::protocol::wl_output::Transform;
+    let region = |x, y, width, height| LogicalRegion {
+        inner: Region {
+            position: Position { x, y },
+            size: Size { width, height },
+        },
+    };
+    let bounds = region(-100, 0, 100, 100);
+    let mut output = make_output_info("test", "", bounds.inner.size, bounds);
+    let selected = region(-79, 1, 11, 7);
+    let area = EmbeddedRegion::new(selected, bounds).unwrap();
+    assert_eq!(output.bounded_region(area, 1.).unwrap().logical(), selected);
+    assert_eq!(
+        output.bounded_region(area, 2.).unwrap().logical(),
+        region(-83, 0, 19, 12)
+    );
+    assert!(output.bounded_region(area, 1.5).is_none());
+    let full = EmbeddedRegion::new(bounds, bounds).unwrap();
+    assert!(output.bounded_region(full, 1.).is_none());
+    output.physical_size = Size {
+        width: 150,
+        height: 150,
+    };
+    assert!(output.bounded_region(area, 1.5).is_none());
+    output.physical_size = Size {
+        width: 199,
+        height: 200,
+    };
+    assert!(output.bounded_region(area, 2.).is_none());
+    output.physical_size.width = 200;
+    output.transform = Transform::_90;
+    assert!(output.bounded_region(area, 2.).is_none());
+}

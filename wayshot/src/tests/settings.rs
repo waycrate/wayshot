@@ -437,3 +437,20 @@ fn notifications_precedence() {
     });
     assert!(!AppSettings::resolve(&cli(&["--silent"]), &config).notifications);
 }
+
+#[test]
+fn native_scale_keeps_the_requested_logical_region() {
+    let parsed = cli(&["--native-scale", "-G", "-13,20 41x17"]);
+    let settings = AppSettings::resolve(&parsed, &Config::default());
+    let Command::Screenshot(CaptureMode::NativeRegion(region)) = settings.command else {
+        panic!("expected a native fixed selection");
+    };
+    assert_eq!(
+        (region.inner.position.x, region.inner.position.y),
+        (-13, 20)
+    );
+    assert_eq!(
+        (region.inner.size.width, region.inner.size.height),
+        (41, 17)
+    );
+}

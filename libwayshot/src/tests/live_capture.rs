@@ -113,3 +113,53 @@ fn dmabuf_capture_errors_cleanly_without_a_dmabuf_capable_connection() {
     let result = conn.capture_target_frame_dmabuf(&target, false, None);
     assert!(matches!(result, Err(crate::Error::NoDMAStateError)));
 }
+
+#[test]
+fn fixed_selection_excludes_unrelated_hidpi_outputs() {
+    if skip_without_compositor() {
+        return;
+    }
+    let conn = WayshotConnection::new().unwrap();
+    for output in conn.get_all_outputs() {
+        if output.scale().fract() != 0. || output.scale() < 1. {
+            continue;
+        }
+        let mut region = output.logical_region;
+        region.inner.size = crate::Size {
+            width: 7,
+            height: 3,
+        };
+        let expected = conn
+            .get_all_outputs()
+            .iter()
+            .filter(|o| crate::EmbeddedRegion::new(region, o.logical_region).is_some())
+            .map(|o| o.scale())
+            .fold(1., f64::max);
+        let pixels = conn.screenshot_native(region, false).unwrap();
+        assert_eq!(pixels.width(), (7. * expected) as u32);
+        assert_eq!(pixels.height(), (3. * expected) as u32);
+    }
+}
+
+#[test]
+fn native_region_outside_outputs_is_rejected() {
+    if skip_without_compositor() {
+        return;
+    }
+    let conn = WayshotConnection::new().unwrap();
+    let mut region = LogicalRegion::from(&conn.get_all_outputs()[0]);
+    region.inner.position.x = conn
+        .get_all_outputs()
+        .iter()
+        .map(|o| o.logical_region.inner.position.x + o.logical_region.inner.size.width as i32)
+        .max()
+        .unwrap();
+    region.inner.size = crate::Size {
+        width: 1,
+        height: 1,
+    };
+    assert!(matches!(
+        conn.screenshot_native(region, false),
+        Err(crate::Error::NoOutputs)
+    ));
+}

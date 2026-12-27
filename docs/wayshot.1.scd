@@ -71,6 +71,10 @@ Wayshot - Screenshot tool for compositors implementing zwlr_screencopy_v1 such a
 	outputs placed left of or above the origin (e.g. "-1920,0 1920x1080").
 	Compatible with the output of *slurp*(1). Example: *wayshot -G "$(slurp)"*
 
+*--native-scale*
+	With *-G*, use the highest scale of the intersecting outputs only. Other
+	outputs can otherwise cause upscaling on ext-image-copy-capture desktops.
+
 *--geometry-background-color <RGBA_HEX_COLOR>*
 	Background color (rgba hex) while selecting a region (*--geometry*). Example: #00000050
 

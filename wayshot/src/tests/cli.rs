@@ -375,3 +375,13 @@ fn log_level_flag_parses() {
 fn invalid_log_level_fails() {
     assert!(parse(&["--log-level", "not-a-level"]).is_err());
 }
+
+#[test]
+fn native_scale_requires_a_fixed_selection() {
+    assert!(parse(&["--native-scale"]).is_err());
+    assert!(
+        parse(&["--native-scale", "-G", "-17,12 17x31"])
+            .unwrap()
+            .native_scale
+    );
+}

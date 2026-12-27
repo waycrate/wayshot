@@ -119,8 +119,38 @@ impl Display for OutputInfo {
 }
 
 impl OutputInfo {
+    pub(crate) fn bounded_region(
+        &self,
+        area: crate::EmbeddedRegion,
+        max_scale: f64,
+    ) -> Option<crate::EmbeddedRegion> {
+        if self.transform != wl_output::Transform::Normal || area.logical() == self.logical_region {
+            return None;
+        }
+        let scale = self.scale();
+        // Both axes must lie on the same pixel grid.
+        if self.physical_size.width as f64 != self.logical_region.inner.size.width as f64 * scale {
+            return None;
+        }
+        if scale == max_scale && scale.fract() == 0.0 {
+            Some(area)
+        } else if scale == 1.0 && max_scale == 2.0 {
+            let padded = crate::image_util::padded_region(self.logical_region, area.logical());
+            crate::EmbeddedRegion::new(padded, self.logical_region)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn scale(&self) -> f64 {
-        self.physical_size.height as f64 / self.logical_region.inner.size.height as f64
+        use wl_output::Transform;
+        let height = match self.transform {
+            Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270 => {
+                self.physical_size.width
+            }
+            _ => self.physical_size.height,
+        };
+        height as f64 / self.logical_region.inner.size.height as f64
     }
 
     /// return the physical_size

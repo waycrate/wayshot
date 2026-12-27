@@ -24,6 +24,7 @@ pub enum CaptureMode {
     },
     /// A fixed region parsed from a slurp/waysip geometry string.
     GeometryRegion(libwayshot::LogicalRegion),
+    NativeRegion(libwayshot::LogicalRegion),
     /// A specific toplevel window by its identifier string.
     Toplevel(String),
     /// Interactive fuzzy-select from active toplevel windows.
@@ -56,6 +57,9 @@ pub fn capture(
             foreground_color.clone(),
             background_color.clone(),
         ),
+        CaptureMode::NativeRegion(region) => {
+            Ok((conn.screenshot_native(*region, cursor)?, ShotResult::Area))
+        }
         CaptureMode::GeometryRegion(region) => {
             let image = conn.screenshot(*region, cursor)?;
             Ok((image, ShotResult::Area))

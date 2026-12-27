@@ -120,6 +120,10 @@ pub struct Cli {
     )]
     pub geometry_string: Option<String>,
 
+    /// Use the highest scale of the displays intersecting the fixed region.
+    #[arg(long, requires = "geometry_string")]
+    pub native_scale: bool,
+
     /// Background color (rgba hex) while selecting a region (geometry).
     /// Example: #00000050
     #[arg(long, value_name = "HEX_COLOR")]

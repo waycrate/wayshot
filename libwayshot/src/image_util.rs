@@ -61,8 +61,24 @@ pub(crate) fn crop_before_upscale(
     if max_scale != 2.0 || image.width() != size.width || image.height() != size.height {
         return (image, frame_region);
     }
-    let Some(intersection) = EmbeddedRegion::new(capture_region, frame_region) else {
+    let cropped_region = padded_region(frame_region, capture_region);
+    if cropped_region == frame_region {
         return (image, frame_region);
+    }
+    let left = (cropped_region.inner.position.x - frame_region.inner.position.x) as u32;
+    let top = (cropped_region.inner.position.y - frame_region.inner.position.y) as u32;
+    let Size { width, height } = cropped_region.inner.size;
+    (image.crop_imm(left, top, width, height), cropped_region)
+}
+
+/// Keep the original sampling grid and the six-tap Lanczos kernel's neighbours.
+pub(crate) fn padded_region(
+    frame_region: LogicalRegion,
+    capture_region: LogicalRegion,
+) -> LogicalRegion {
+    let size = frame_region.inner.size;
+    let Some(intersection) = EmbeddedRegion::new(capture_region, frame_region) else {
+        return frame_region;
     };
     let inner = intersection.inner;
     let left = (inner.position.x as u32).saturating_sub(4);
@@ -74,7 +90,7 @@ pub(crate) fn crop_before_upscale(
         .saturating_add(4)
         .min(size.height);
     if left == 0 && top == 0 && right == size.width && bottom == size.height {
-        return (image, frame_region);
+        return frame_region;
     }
     let mut cropped_region = frame_region;
     cropped_region.inner.position.x += left as i32;
@@ -83,6 +99,5 @@ pub(crate) fn crop_before_upscale(
         width: right - left,
         height: bottom - top,
     };
-    let cropped = image.crop_imm(left, top, right - left, bottom - top);
-    (cropped, cropped_region)
+    cropped_region
 }

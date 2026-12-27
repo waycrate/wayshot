@@ -446,6 +446,10 @@ impl WayshotConnection {
         self.image_copy_support
     }
 
+    fn has_output_copy(&self) -> bool {
+        self.image_copy_support() && self.registers.output_image_management.is_some()
+    }
+
     /// Fetch all accessible wayland outputs.
     pub fn get_all_outputs(&self) -> &[OutputInfo] {
         self.output_infos.as_slice()
@@ -782,6 +786,11 @@ impl WayshotConnection {
         // event is fired, aka the capture from the compositor is successful.
         while !state.buffer_done.load(Ordering::SeqCst) {
             event_queue.blocking_dispatch(&mut state)?;
+            // The compositor may reject the request before advertising buffers.
+            if matches!(state.state, Some(FrameState::Failed)) {
+                frame.destroy();
+                return Err(Error::FramecopyFailed);
+            }
         }
 
         tracing::trace!(
@@ -895,7 +904,9 @@ impl WayshotConnection {
         capture_region: Option<EmbeddedRegion>,
     ) -> Result<(CaptureFrameState, WayshotFrame)> {
         let state = CaptureFrameState::new(self.need_try_find_gbm());
-        if self.registers.image_copy_capture_manager.is_some() {
+        if self.has_output_copy()
+            && (capture_region.is_none() || self.registers.screencopy_manager.is_none())
+        {
             self.capture_output_frame_get_state_ext(state, cursor_overlay, output)
         } else {
             self.capture_output_frame_get_state_wlr(state, output, cursor_overlay, capture_region)
@@ -1393,70 +1404,73 @@ impl WayshotConnection {
         &self,
         region_capturer: RegionCapturer,
         cursor_overlay: bool,
+        native_scale: bool,
     ) -> Result<DynamicImage> {
-        let ext_top_level_support = self.toplevel_capture_support();
-        // Keep the existing output scale for ext-image-copy region captures,
-        // even when the highest-scale output does not intersect the region.
-        let region_all_output_scale = if ext_top_level_support
-            && matches!(&region_capturer, RegionCapturer::Region(_))
-            && !self.get_all_outputs().is_empty()
-        {
-            Some(
-                self.get_all_outputs()
-                    .iter()
-                    .map(|output| output.scale())
-                    .fold(1.0, f64::max),
-            )
-        } else {
-            None
+        let ext = self.has_output_copy();
+        // Keep the public API's desktop-wide scale for ext region captures.
+        let region_all_output_scale = (ext
+            && !native_scale
+            && matches!(&region_capturer, RegionCapturer::Region(_)))
+        .then(|| {
+            self.get_all_outputs()
+                .iter()
+                .map(OutputInfo::scale)
+                .fold(1.0, f64::max)
+        });
+        let mut outputs_capture_regions: Vec<_> = match &region_capturer {
+            RegionCapturer::Outputs(outputs) => outputs.iter().map(|o| (o.clone(), None)).collect(),
+            RegionCapturer::Freeze(_) => self
+                .get_all_outputs()
+                .iter()
+                .map(|o| (o.clone(), None))
+                .collect(),
+            RegionCapturer::Region(selection) => self
+                .get_all_outputs()
+                .iter()
+                .filter_map(|output| {
+                    let area = EmbeddedRegion::new(*selection, output.into())?;
+                    Some((output.clone(), Some(area)))
+                })
+                .collect(),
         };
-        let outputs_capture_regions: Vec<(OutputInfo, Option<EmbeddedRegion>)> =
-            match region_capturer {
-                RegionCapturer::Outputs(ref outputs) => outputs
-                    .iter()
-                    .map(|output_info| (output_info.clone(), None))
-                    .collect(),
-                RegionCapturer::Region(capture_region) => self
-                    .get_all_outputs()
-                    .iter()
-                    .filter_map(|output_info| {
-                        if ext_top_level_support {
-                            // ext-image-copy captures whole outputs, so skip outputs
-                            // that do not intersect the requested region.
-                            return EmbeddedRegion::new(capture_region, output_info.into())
-                                .map(|_| (output_info.clone(), None));
-                        }
-                        tracing::span!(
-                            tracing::Level::DEBUG,
-                            "filter_map",
-                            output = format!(
-                                "{output_info} at {region}",
-                                output_info = format!("{output_info}"),
-                                region = LogicalRegion::from(output_info),
-                            ),
-                            capture_region = format!("{}", capture_region),
-                        )
-                        .in_scope(|| {
-                            if let Some(relative_region) =
-                                EmbeddedRegion::new(capture_region, output_info.into())
-                            {
-                                tracing::debug!("Intersection found: {}", relative_region);
-                                Some((output_info.clone(), Some(relative_region)))
-                            } else {
-                                tracing::debug!("No intersection found");
-                                None
-                            }
-                        })
-                    })
-                    .collect(),
-                RegionCapturer::Freeze(_) => self
-                    .get_all_outputs()
-                    .iter()
-                    .map(|output_info| (output_info.clone(), None))
-                    .collect(),
-            };
+        let max_scale = region_all_output_scale.unwrap_or_else(|| {
+            outputs_capture_regions
+                .iter()
+                .map(|(output, _)| output.scale())
+                .fold(1.0, f64::max)
+        });
+        if ext {
+            for (output, region) in &mut outputs_capture_regions {
+                let Some(area) = *region else { continue };
+                // ext-image-copy has no region request. Use wlr where the sampling
+                // grid is exact, leaving fractional and rotated outputs to ext.
+                *region = self
+                    .registers
+                    .screencopy_manager
+                    .as_ref()
+                    .and_then(|_| output.bounded_region(area, max_scale));
+            }
+        }
 
-        let frames = self.capture_frame_copies(&outputs_capture_regions, cursor_overlay)?;
+        let frames = match self.capture_frame_copies(&outputs_capture_regions, cursor_overlay) {
+            // A compositor may advertise wlr-screencopy but reject region requests.
+            // Retry the selection once through ext, keeping the same sampling grid.
+            Err(Error::FramecopyFailed | Error::NoSupportedBufferFormat)
+                if ext
+                    && outputs_capture_regions
+                        .iter()
+                        .any(|(_, area)| area.is_some()) =>
+            {
+                for (_, area) in &mut outputs_capture_regions {
+                    *area = None;
+                }
+                self.capture_frame_copies(&outputs_capture_regions, cursor_overlay)?
+            }
+            result => result?,
+        };
+        if frames.is_empty() && region_all_output_scale.is_none() {
+            return Err(Error::NoOutputs);
+        }
 
         let optimize_region = matches!(&region_capturer, RegionCapturer::Region(_));
         let capture_region: LogicalRegion = match region_capturer {
@@ -1471,13 +1485,6 @@ impl WayshotConnection {
         // that don't intersect with the capture region.
 
         thread::scope(|scope| {
-            let max_scale = region_all_output_scale.unwrap_or_else(|| {
-                outputs_capture_regions
-                    .iter()
-                    .map(|(output_info, _)| output_info.scale())
-                    .fold(1.0, f64::max)
-            });
-
             tracing::Span::current().record("max_scale", max_scale);
 
             // A region outside all outputs previously produced a transparent image.
@@ -1577,7 +1584,16 @@ impl WayshotConnection {
         capture_region: LogicalRegion,
         cursor_overlay: bool,
     ) -> Result<DynamicImage> {
-        self.screenshot_region_capturer(RegionCapturer::Region(capture_region), cursor_overlay)
+        self.screenshot_region_capturer(
+            RegionCapturer::Region(capture_region),
+            cursor_overlay,
+            false,
+        )
+    }
+
+    /// Capture a fixed region using the highest scale of the intersecting outputs only.
+    pub fn screenshot_native(&self, region: LogicalRegion, cursor: bool) -> Result<DynamicImage> {
+        self.screenshot_region_capturer(RegionCapturer::Region(region), cursor, true)
     }
 
     /// Take a screenshot, overlay the screenshot, run the callback, and then
@@ -1586,7 +1602,11 @@ impl WayshotConnection {
     where
         F: Fn(&WayshotConnection) -> Result<LogicalRegion> + 'static,
     {
-        self.screenshot_region_capturer(RegionCapturer::Freeze(Box::new(callback)), cursor_overlay)
+        self.screenshot_region_capturer(
+            RegionCapturer::Freeze(Box::new(callback)),
+            cursor_overlay,
+            false,
+        )
     }
 
     /// Take a screenshot from one output
@@ -1613,7 +1633,11 @@ impl WayshotConnection {
             return Err(Error::NoOutputs);
         }
 
-        self.screenshot_region_capturer(RegionCapturer::Outputs(outputs.to_owned()), cursor_overlay)
+        self.screenshot_region_capturer(
+            RegionCapturer::Outputs(outputs.to_owned()),
+            cursor_overlay,
+            false,
+        )
     }
 
     /// Take a screenshot from all accessible outputs.

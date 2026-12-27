@@ -174,6 +174,7 @@ impl AppSettings {
     ) -> CaptureMode {
         if let Some(region) = &cli.geometry_string {
             match utils::parse_slurp_geometry(region) {
+                Ok(region) if cli.native_scale => return CaptureMode::NativeRegion(region),
                 Ok(region) => return CaptureMode::GeometryRegion(region),
                 Err(e) => {
                     tracing::error!("invalid --geometry-string: {e}");
