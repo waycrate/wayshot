@@ -328,6 +328,25 @@ fn encode_image_png_round_trips() {
     assert_eq!(decoded.height(), 4);
 }
 
+#[cfg(feature = "turbo-jpeg")]
+#[test]
+fn jpeg_preserves_odd_dimensions_and_full_chroma() {
+    let src = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(17, 9, |x, y| {
+        image::Rgba([229, 32, 13, (x * y) as u8])
+    }));
+    let bytes =
+        utils::encode_image(&src, EncodingFormat::Jpg, &Jxl::default(), &Png::default()).unwrap();
+    let header = turbojpeg::read_header(&bytes).unwrap();
+    assert_eq!((header.width, header.height), (17, 9));
+    assert_eq!(header.subsamp, turbojpeg::Subsamp::None);
+    let decoded = image::load_from_memory(&bytes).unwrap().into_rgb8();
+    for pixel in decoded.pixels() {
+        for (actual, expected) in pixel.0.into_iter().zip([229, 32, 13]) {
+            assert!(actual.abs_diff(expected) <= 3);
+        }
+    }
+}
+
 #[cfg(feature = "jpeg")]
 #[test]
 fn encode_image_jpeg_produces_bytes() {

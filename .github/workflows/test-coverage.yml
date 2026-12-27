@@ -36,6 +36,9 @@ jobs:
               with:
                   tool: cargo-llvm-cov
 
+            - name: Install the optional JPEG encoder for all-feature tests
+              run: pacman -S --noconfirm libjpeg-turbo
+
             # Starts a real wlroots compositor using wlroots' headless backend,
             # so tests that construct a `WayshotConnection` and exercise
             # protocol roundtrips can run instead of being skipped.

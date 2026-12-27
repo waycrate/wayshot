@@ -365,6 +365,18 @@ pub fn encode_image(
             jxl.get_effort(),
         ),
         EncodingFormat::Png => encode_to_png_bytes(image, png.get_compression(), png.get_filter()),
+        #[cfg(feature = "turbo-jpeg")]
+        EncodingFormat::Jpg if image.as_rgba8().is_some() => {
+            let frame = turbojpeg::Image {
+                pixels: image.as_bytes(),
+                width: image.width() as usize,
+                height: image.height() as usize,
+                pitch: image.width() as usize * 4,
+                format: turbojpeg::PixelFormat::RGBA,
+            };
+            // Match image's default JPEG quality and full chroma sampling.
+            Ok(turbojpeg::compress(frame, 75, turbojpeg::Subsamp::None)?.to_vec())
+        }
         #[cfg(any(
             feature = "jpeg",
             feature = "pnm",

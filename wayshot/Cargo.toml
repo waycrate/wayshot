@@ -11,7 +11,7 @@ license = "GPL-3.0-or-later"
 repository.workspace = true
 
 [features]
-# All features are on by default. To build a slimmer binary, opt out selectively:
+# All features except turbo-jpeg are on by default. To build a slimmer binary:
 #
 #   cargo build --no-default-features
 #
@@ -35,6 +35,8 @@ default = [
 ]
 
 jpeg = ["image/jpeg"]
+# Optional system libturbojpeg >=3 for fast 4:4:4 screenshots.
+turbo-jpeg = ["jpeg", "dep:turbojpeg"]
 pnm = ["image/pnm"]
 qoi = ["image/qoi"]
 webp = ["image/webp"]
@@ -95,6 +97,7 @@ clap_complete = { version = "4.6", optional = true }
 clap_complete_nushell = { version = "4.6", optional = true }
 
 image = { workspace = true, features = ["png"] }
+turbojpeg = { version = "1.6", default-features = false, features = ["pkg-config"], optional = true }
 jxl-encoder = { version = "0.3", optional = true }
 
 dialoguer = { version = "0.12", features = ["fuzzy-select"] }

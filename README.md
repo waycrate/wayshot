@@ -91,7 +91,7 @@ wayshot --completions nushell | save -f ~/.config/nushell/completions/wayshot.nu
 
 # Optional features
 
-All features are enabled in the default build. To reduce binary size or compile-time dependencies,
+All features except `turbo-jpeg` are enabled in the default build. To reduce binary size or compile-time dependencies,
 features can be selectively disabled:
 
 ```bash
@@ -101,6 +101,7 @@ cargo build --no-default-features --features clipboard,logger,notifications
 | Feature         | What it adds                                                        | Extra dependency          |
 | --------------- | ------------------------------------------------------------------- | ------------------------- |
 | `jpeg`          | JPEG encoding (`--encoding` / `.jpg`)                               | via `image`               |
+| `turbo-jpeg`    | Use system TurboJPEG for RGBA screenshots (opt-in, enables `jpeg`)   | `libturbojpeg` ≥ 3.0      |
 | `pnm`           | PNM/PPM encoding (`--encoding` / `.ppm`)                            | via `image`               |
 | `qoi`           | QOI encoding (`--encoding` / `.qoi`)                                | via `image`               |
 | `webp`          | WebP encoding (`--encoding` / `.webp`)                              | via `image`               |
@@ -112,6 +113,10 @@ cargo build --no-default-features --features clipboard,logger,notifications
 | `notifications` | Desktop notifications after each capture; configurable click action | notify-rust, rustix       |
 | `selector`      | `--geometry` flag, interactive region selection                     | libwaysip                 |
 | `completions`   | `--completions <SHELL>` flag, generate shell completion scripts     | clap_complete (+ nushell) |
+
+Build with `cargo build --release --features turbo-jpeg` to use a system
+`libturbojpeg` discovered via `pkg-config`. This keeps quality 75 and 4:4:4
+sampling. Different JPEG encoders may give slightly different decoded pixels.
 
 ## Clipboard without the built-in feature
 
