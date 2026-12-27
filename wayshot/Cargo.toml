@@ -80,6 +80,9 @@ notifications = ["dep:notify-rust", "dep:libc"]
 # Pulls in: clap_complete, clap_complete_nushell
 completions = ["dep:clap_complete", "dep:clap_complete_nushell"]
 
+[dev-dependencies]
+flate2 = "1.1"
+
 [build-dependencies]
 flate2 = "1.1"
 eyre = "0.6"

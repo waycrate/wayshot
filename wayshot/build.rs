@@ -16,13 +16,12 @@ fn main() -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .status()
         && let ErrorKind::NotFound = e.kind()
     {
         return Ok(());
     }
 
-    // We just append "out" so it's easy to find all the scdoc output later in line 38.
     let man_pages: Vec<(String, String)> = read_and_replace_by_ext("./docs", ".scd", ".out")?;
     for man_page in man_pages {
         let output = OpenOptions::new()
@@ -30,10 +29,11 @@ fn main() -> Result<()> {
             .create(true)
             .truncate(true)
             .open(Path::new(&man_page.1))?;
-        _ = Command::new("scdoc")
-            .stdin(Stdio::from(File::open(man_page.0)?))
+        let status = Command::new("scdoc")
+            .stdin(Stdio::from(File::open(&man_page.0)?))
             .stdout(output)
-            .spawn();
+            .status()?;
+        eyre::ensure!(status.success(), "scdoc failed for {}", man_page.0);
     }
 
     // Gzipping the man pages
