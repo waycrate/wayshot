@@ -126,6 +126,18 @@ pub struct WayshotConnection {
     registers: WayshotRegisters,
 }
 
+/// The frame and session must outlive the asynchronous copy. Dedicated
+/// queues keep events for independent outputs associated with their state.
+struct PendingCapture {
+    queue: EventQueue<CaptureFrameState>,
+    state: CaptureFrameState,
+    _frame: WayshotFrame,
+    guard: FrameGuard,
+    file: File,
+    format: FrameFormat,
+    region: Option<EmbeddedRegion>,
+}
+
 pub enum WayshotFrame {
     WlrScreenshot(ZwlrScreencopyFrameV1),
     ExtImageCopy(ExtImageCopyCaptureFrameV1),
@@ -577,22 +589,6 @@ impl WayshotConnection {
         Ok((frame_format, frame_guard))
     }
 
-    fn capture_output_frame_shm_from_file(
-        &self,
-        output: &WlOutput,
-        cursor_overlay: bool,
-        file: &File,
-        capture_region: Option<EmbeddedRegion>,
-    ) -> Result<(FrameFormat, FrameGuard)> {
-        let (state, frame, frame_format) =
-            self.capture_output_frame_get_state_shm(output, cursor_overlay as i32, capture_region)?;
-
-        file.set_len(frame_format.byte_size())?;
-
-        let frame_guard = self.image_copy_frame_inner(state, frame, frame_format, file)?;
-
-        Ok((frame_format, frame_guard))
-    }
     /// Helper function/wrapper that uses the OpenGL extension OES_EGL_image to convert the EGLImage obtained from [`WayshotConnection::capture_target_frame_eglimage`]
     /// into a OpenGL texture.
     /// - The caller is supposed to setup everything required for the texture binding. An example call may look like:
@@ -748,11 +744,11 @@ impl WayshotConnection {
     fn capture_output_frame_get_state_wlr(
         &self,
         mut state: CaptureFrameState,
+        event_queue: &mut EventQueue<CaptureFrameState>,
         output: &WlOutput,
         cursor_overlay: i32,
         capture_region: Option<EmbeddedRegion>,
     ) -> Result<(CaptureFrameState, WayshotFrame)> {
-        let mut event_queue = self.registers.capture_event_queue.borrow_mut();
         let qh = event_queue.handle();
         let screencopy_manager =
             self.registers
@@ -794,10 +790,10 @@ impl WayshotConnection {
     fn capture_output_frame_get_state_ext(
         &self,
         mut state: CaptureFrameState,
+        event_queue: &mut EventQueue<CaptureFrameState>,
         cursor_overlay: i32,
         output: &WlOutput,
     ) -> Result<(CaptureFrameState, WayshotFrame)> {
-        let mut event_queue = self.registers.capture_event_queue.borrow_mut();
         let manager =
             self.registers
                 .image_copy_capture_manager
@@ -839,6 +835,11 @@ impl WayshotConnection {
     ) -> Result<(CaptureFrameState, WayshotFrame, FrameFormat)> {
         let (state, frame) =
             self.capture_output_frame_get_state(output, cursor_overlay, capture_region)?;
+        let frame_format = Self::shm_format(&state)?;
+        Ok((state, frame, frame_format))
+    }
+
+    fn shm_format(state: &CaptureFrameState) -> Result<FrameFormat> {
         // Filter advertised wl_shm formats and select the first one that matches.
         let frame_format = state
             .formats
@@ -862,7 +863,7 @@ impl WayshotConnection {
             })?;
         tracing::trace!("Selected frame buffer format: {:#?}", frame_format);
 
-        Ok((state, frame, frame_format))
+        Ok(frame_format)
     }
 
     /// Capture the target the the current state, the result include `CaptureFrameState`,
@@ -894,11 +895,32 @@ impl WayshotConnection {
         cursor_overlay: i32,
         capture_region: Option<EmbeddedRegion>,
     ) -> Result<(CaptureFrameState, WayshotFrame)> {
+        self.negotiate_output(
+            &mut self.registers.capture_event_queue.borrow_mut(),
+            output,
+            cursor_overlay,
+            capture_region,
+        )
+    }
+
+    fn negotiate_output(
+        &self,
+        queue: &mut EventQueue<CaptureFrameState>,
+        output: &WlOutput,
+        cursor_overlay: i32,
+        capture_region: Option<EmbeddedRegion>,
+    ) -> Result<(CaptureFrameState, WayshotFrame)> {
         let state = CaptureFrameState::new(self.need_try_find_gbm());
         if self.registers.image_copy_capture_manager.is_some() {
-            self.capture_output_frame_get_state_ext(state, cursor_overlay, output)
+            self.capture_output_frame_get_state_ext(state, queue, cursor_overlay, output)
         } else {
-            self.capture_output_frame_get_state_wlr(state, output, cursor_overlay, capture_region)
+            self.capture_output_frame_get_state_wlr(
+                state,
+                queue,
+                output,
+                cursor_overlay,
+                capture_region,
+            )
         }
     }
 
@@ -1089,25 +1111,18 @@ impl WayshotConnection {
         frame_format: FrameFormat,
         fd: T,
     ) -> Result<FrameGuard> {
-        match &frame {
-            WayshotFrame::WlrScreenshot(frame) => {
-                self.wlr_screencopy_inner(state, frame, frame_format, fd)
-            }
-            WayshotFrame::ExtImageCopy(frame) => {
-                self.ext_image_copy_frame_inner(state, frame, frame_format, fd)
-            }
-        }
+        let mut queue = self.registers.capture_event_queue.borrow_mut();
+        let guard = self.submit_copy(&queue, &frame, frame_format, fd)?;
+        Self::wait_for_copy(&mut queue, state, guard)
     }
 
-    fn wlr_screencopy_inner<T: AsFd>(
+    fn submit_copy(
         &self,
-        mut state: CaptureFrameState,
-        frame: &ZwlrScreencopyFrameV1,
+        event_queue: &EventQueue<CaptureFrameState>,
+        frame: &WayshotFrame,
         frame_format: FrameFormat,
-        fd: T,
+        fd: impl AsFd,
     ) -> Result<FrameGuard> {
-        let mut event_queue = self.registers.capture_event_queue.borrow_mut();
-        // Connecting to wayland environment.
         let qh = event_queue.handle();
 
         let shm = &self.registers.shm;
@@ -1131,97 +1146,67 @@ impl WayshotConnection {
             (),
         );
 
-        // Copy the pixel data advertised by the compositor into the buffer we just created.
-        frame.copy(&buffer);
-        // On copy the Ready / Failed events are fired by the frame object, so here we check for them.
-        loop {
-            // Basically reads, if frame state is not None then...
-            if let Some(frame_state) = state.state {
-                match frame_state {
-                    FrameState::Failed | FrameState::FailedWithReason(_) => {
-                        tracing::error!("Frame copy failed");
-                        return Err(Error::FramecopyFailed);
-                    }
-                    FrameState::Finished => {
-                        event_queue.roundtrip(&mut state)?;
-                        tracing::trace!("Frame copy finished");
-                        return Ok(FrameGuard {
-                            buffer,
-                            shm_pool,
-                            size: frame_format.size,
-                            transform: state.transform,
-                        });
-                    }
-                }
+        let size = frame_format.size;
+        match frame {
+            WayshotFrame::WlrScreenshot(f) => f.copy(&buffer),
+            WayshotFrame::ExtImageCopy(f) => {
+                f.attach_buffer(&buffer);
+                // A new buffer has no valid pixels from an earlier frame.
+                f.damage_buffer(0, 0, size.width as i32, size.height as i32);
+                f.capture();
             }
+        }
+        Ok(FrameGuard {
+            buffer,
+            shm_pool,
+            size,
+            transform: None,
+        })
+    }
 
-            event_queue.blocking_dispatch(&mut state)?;
+    fn wait_for_copy(
+        queue: &mut EventQueue<CaptureFrameState>,
+        mut state: CaptureFrameState,
+        mut guard: FrameGuard,
+    ) -> Result<FrameGuard> {
+        loop {
+            match state.state {
+                Some(FrameState::Failed) => return Err(Error::FramecopyFailed),
+                Some(FrameState::FailedWithReason(reason)) => {
+                    return Err(Error::FramecopyFailedWithReason(reason));
+                }
+                Some(FrameState::Finished) => {
+                    // Both protocols allow the client to read the buffer at ready.
+                    guard.transform = state.transform;
+                    return Ok(guard);
+                }
+                None => queue.blocking_dispatch(&mut state)?,
+            };
         }
     }
 
-    fn ext_image_copy_frame_inner<T: AsFd>(
+    fn start_copy(
         &self,
-        mut state: CaptureFrameState,
-        frame: &ExtImageCopyCaptureFrameV1,
-        frame_format: FrameFormat,
-        fd: T,
-    ) -> Result<FrameGuard> {
-        let mut event_queue = self.registers.capture_event_queue.borrow_mut();
-        // Connecting to wayland environment.
-        let qh = event_queue.handle();
-
-        let shm = &self.registers.shm;
-        // Instantiate shm global.
-        let shm_pool = shm.create_pool(
-            fd.as_fd(),
-            frame_format
-                .byte_size()
-                .try_into()
-                .map_err(|_| Error::BufferTooSmall)?,
-            &qh,
-            (),
-        );
-        let buffer = shm_pool.create_buffer(
-            0,
-            frame_format.size.width as i32,
-            frame_format.size.height as i32,
-            frame_format.stride as i32,
-            frame_format.format,
-            &qh,
-            (),
-        );
-
-        // Copy the pixel data advertised by the compositor into the buffer we just created.
-        frame.attach_buffer(&buffer);
-        frame.capture();
-        // On copy the Ready / Failed events are fired by the frame object, so here we check for them.
-        loop {
-            // Basically reads, if frame state is not None then...
-            if let Some(frame_state) = state.state {
-                match frame_state {
-                    FrameState::Failed => {
-                        tracing::error!("Frame copy failed");
-                        return Err(Error::FramecopyFailed);
-                    }
-                    FrameState::FailedWithReason(reason) => {
-                        tracing::error!("Frame copy failed");
-                        return Err(Error::FramecopyFailedWithReason(reason));
-                    }
-                    FrameState::Finished => {
-                        event_queue.roundtrip(&mut state)?;
-                        tracing::trace!("Frame copy finished");
-                        return Ok(FrameGuard {
-                            buffer,
-                            shm_pool,
-                            size: frame_format.size,
-                            transform: state.transform,
-                        });
-                    }
-                }
-            }
-
-            event_queue.blocking_dispatch(&mut state)?;
-        }
+        output: &OutputInfo,
+        cursor: bool,
+        region: Option<EmbeddedRegion>,
+    ) -> Result<PendingCapture> {
+        let mut queue = self.conn.new_event_queue();
+        let (state, frame) =
+            self.negotiate_output(&mut queue, &output.wl_output, cursor as i32, region)?;
+        let format = Self::shm_format(&state)?;
+        let file = File::from(create_shm_fd()?);
+        file.set_len(format.byte_size())?;
+        let guard = self.submit_copy(&queue, &frame, format, &file)?;
+        Ok(PendingCapture {
+            queue,
+            state,
+            _frame: frame,
+            guard,
+            file,
+            format,
+            region,
+        })
     }
 
     /// Get a FrameCopy instance with screenshot pixel data for any wl_output object.
@@ -1232,17 +1217,18 @@ impl WayshotConnection {
         cursor_overlay: bool,
         capture_region: Option<EmbeddedRegion>,
     ) -> Result<(FrameCopy, FrameGuard)> {
-        // Create an in memory file and return it's file descriptor.
-        let fd = create_shm_fd()?;
-        // Create a writable memory map backed by a mem_file.
-        let mem_file = File::from(fd);
+        let pending = self.start_copy(output_info, cursor_overlay, capture_region)?;
+        Self::finish_copy(output_info, pending)
+    }
 
-        let (frame_format, frame_guard) = self.capture_output_frame_shm_from_file(
-            &output_info.wl_output,
-            cursor_overlay,
-            &mem_file,
-            capture_region,
-        )?;
+    fn finish_copy(
+        output_info: &OutputInfo,
+        mut copy: PendingCapture,
+    ) -> Result<(FrameCopy, FrameGuard)> {
+        let frame_guard = Self::wait_for_copy(&mut copy.queue, copy.state, copy.guard)?;
+        let frame_format = copy.format;
+        let capture_region = copy.region;
+        let mem_file = copy.file;
 
         let frame_mmap = unsafe { MmapMut::map_mut(&mem_file)? };
 
@@ -1276,11 +1262,18 @@ impl WayshotConnection {
         output_capture_regions: &[(OutputInfo, Option<EmbeddedRegion>)],
         cursor_overlay: bool,
     ) -> Result<Vec<(FrameCopy, FrameGuard, OutputInfo)>> {
+        // Submit all independent copies before waiting for any ready events.
+        // A later output's negotiation flushes earlier copy requests.
+        let pending = output_capture_regions
+            .iter()
+            .map(|(output, area)| self.start_copy(output, cursor_overlay, *area))
+            .collect::<Result<Vec<_>>>()?;
         output_capture_regions
             .iter()
-            .map(|(output_info, capture_region)| {
-                self.capture_frame_copy(output_info, cursor_overlay, *capture_region)
-                    .map(|(frame_copy, frame_guard)| (frame_copy, frame_guard, output_info.clone()))
+            .zip(pending)
+            .map(|((output, _), copy)| {
+                let (frame, guard) = Self::finish_copy(output, copy)?;
+                Ok((frame, guard, output.clone()))
             })
             .collect()
     }
@@ -1710,10 +1703,7 @@ impl WayshotConnection {
     ) -> Result<(FrameFormat, FrameGuard)> {
         let (state, frame, frame_format) =
             self.capture_toplevel_frame_get_state_shm(toplevel, cursor_overlay)?;
-        let WayshotFrame::ExtImageCopy(frame) = &frame else {
-            unreachable!()
-        };
-        let frame_guard = self.ext_image_copy_frame_inner(state, frame, frame_format, fd)?;
+        let frame_guard = self.image_copy_frame_inner(state, frame, frame_format, fd)?;
         Ok((frame_format, frame_guard))
     }
 
@@ -1726,17 +1716,13 @@ impl WayshotConnection {
     ) -> Result<FrameGuard> {
         let (state, frame) = self.capture_toplevel_frame_get_state(toplevel, cursor_overlay)?;
 
-        let WayshotFrame::ExtImageCopy(frame) = &frame else {
-            unreachable!()
-        };
         if let Some(format) = state
             .formats
             .iter()
             .find(|f| f.format == frame_format)
             .copied()
         {
-            let frame_guard: FrameGuard =
-                self.ext_image_copy_frame_inner(state, frame, format, fd)?;
+            let frame_guard: FrameGuard = self.image_copy_frame_inner(state, frame, format, fd)?;
             Ok(frame_guard)
         } else {
             Err(Error::NoSupportedBufferFormat)
@@ -1754,10 +1740,7 @@ impl WayshotConnection {
 
         file.set_len(frame_format.byte_size())?;
 
-        let WayshotFrame::ExtImageCopy(frame) = &frame else {
-            unreachable!()
-        };
-        let frame_guard = self.ext_image_copy_frame_inner(state, frame, frame_format, file)?;
+        let frame_guard = self.image_copy_frame_inner(state, frame, frame_format, file)?;
 
         Ok((frame_format, frame_guard))
     }

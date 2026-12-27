@@ -37,6 +37,34 @@ fn capture_frame_copies_returns_one_entry_per_output() {
 }
 
 #[test]
+fn pending_copies_keep_request_order_and_separate_buffers() {
+    if skip_without_compositor() {
+        return;
+    }
+    let conn = WayshotConnection::new().unwrap();
+    let outputs = conn.get_all_outputs();
+    // Request the first output again so this exercises two in-flight frames
+    // even on a compositor with a single output.
+    let requests: Vec<_> = outputs
+        .iter()
+        .rev()
+        .chain(&outputs[..1])
+        .map(|output| (output.clone(), None))
+        .collect();
+    for cursor in [true, false] {
+        let copies = conn.capture_frame_copies(&requests, cursor).unwrap();
+        assert_eq!(copies.len(), requests.len());
+        for ((frame, guard, output), (expected, _)) in copies.iter().zip(&requests) {
+            assert_eq!(output, expected);
+            assert_eq!(frame.logical_region, expected.logical_region);
+            assert_eq!(frame.frame_format.size, guard.size);
+            assert!(guard.size.width > 0 && guard.size.height > 0);
+        }
+        assert_ne!(copies[0].1.buffer, copies.last().unwrap().1.buffer);
+    }
+}
+
+#[test]
 fn screenshot_with_explicit_region_matches_output_bounds() {
     if skip_without_compositor() {
         return;
