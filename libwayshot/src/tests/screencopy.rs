@@ -305,3 +305,35 @@ fn dma_frame_guard_drop_destroys_buffer() {
     let guard = DMAFrameGuard { buffer };
     drop(guard);
 }
+
+#[test]
+fn deferred_conversion_ignores_padding_but_preserves_real_alpha() {
+    for (format, alpha) in [
+        (wl_shm::Format::Xrgb8888, 255),
+        (wl_shm::Format::Argb8888, 17),
+    ] {
+        let mut frame = make_frame_copy(format, 1, 1, false);
+        #[cfg_attr(not(feature = "dmabuf"), allow(irrefutable_let_patterns))]
+        let FrameData::Mmap(ref mut bytes) = frame.frame_data else {
+            unreachable!()
+        };
+        bytes.copy_from_slice(&[11, 22, 33, 17]);
+        assert_eq!(frame.into_image().unwrap().as_bytes(), &[33, 22, 11, alpha]);
+    }
+}
+
+#[test]
+fn deferred_conversion_skips_non_pixel_bytes_between_rows() {
+    let mut frame = make_frame_copy(wl_shm::Format::Abgr8888, 2, 2, false);
+    frame.frame_format.size.width = 1;
+    #[cfg_attr(not(feature = "dmabuf"), allow(irrefutable_let_patterns))]
+    let FrameData::Mmap(ref mut bytes) = frame.frame_data else {
+        unreachable!()
+    };
+    bytes.copy_from_slice(&[1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8, 0, 0, 0, 0]);
+    assert!(frame.packed().is_none());
+    assert_eq!(
+        frame.into_image().unwrap().as_bytes(),
+        &[1, 2, 3, 4, 5, 6, 7, 8]
+    );
+}

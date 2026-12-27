@@ -160,7 +160,27 @@ impl FrameCopy {
                 let FrameData::Mmap(raw) = &mut self.frame_data else {
                     return Err(Error::InvalidColor);
                 };
-                converter.convert_inplace(raw)
+                let stride = self.frame_format.stride as usize;
+                let bpp = if self.frame_format.format == Format::Bgr888 {
+                    3
+                } else {
+                    4
+                };
+                let width = (self.frame_format.size.width as usize)
+                    .checked_mul(bpp)
+                    .ok_or(Error::BufferTooSmall)?;
+                if stride == 0 || width > stride || self.frame_format.byte_size() > raw.len() as u64
+                {
+                    return Err(Error::BufferTooSmall);
+                }
+                let mut color = self.frame_color_type;
+                for row in raw
+                    .chunks_exact_mut(stride)
+                    .take(self.frame_format.size.height as usize)
+                {
+                    color = converter.convert_inplace(&mut row[..width]);
+                }
+                color
             }
             _ => {
                 tracing::error!("Unsupported buffer format: {:?}", self.frame_format.format);
@@ -208,6 +228,22 @@ impl FrameCopy {
         }
     }
 
+    fn rows(&self, bpp: usize) -> Result<impl Iterator<Item = &[u8]>> {
+        let fmt = self.frame_format;
+        let stride = fmt.stride as usize;
+        let width = (fmt.size.width as usize)
+            .checked_mul(bpp)
+            .ok_or(Error::BufferTooSmall)?;
+        if stride == 0 || width > stride || fmt.byte_size() > self.data().len() as u64 {
+            return Err(Error::BufferTooSmall);
+        }
+        Ok(self
+            .data()
+            .chunks_exact(stride)
+            .take(fmt.size.height as usize)
+            .map(move |line| &line[..width]))
+    }
+
     fn pixel_position(&self, index: usize) -> (u32, u32) {
         let index = index as u32;
         let Size { width, height } = self.frame_format.size;
@@ -240,11 +276,18 @@ impl FrameCopy {
     fn allocate_image_rgba8(&self) -> Result<DynamicImage> {
         let (width, height) = self.image_shape();
         let mut img = RgbaImage::new(width, height);
-        for (index, pixel) in self.data().chunks(4).enumerate() {
+        for (index, pixel) in self
+            .rows(4)?
+            .flat_map(|row| row.as_chunks::<4>().0)
+            .enumerate()
+        {
             let r = pixel[0];
             let g = pixel[1];
             let b = pixel[2];
-            let a = pixel[3];
+            let a = match self.frame_format.format {
+                Format::Xrgb8888 | Format::Xbgr8888 => 255,
+                _ => pixel[3],
+            };
             let (x, y) = self.pixel_position(index);
             // NOTE: Maybe wm side will sent dirty data
             // Try to fix https://github.com/waycrate/wayshot/issues/458
@@ -260,7 +303,11 @@ impl FrameCopy {
     fn allocate_image_rgb8(&self) -> Result<DynamicImage> {
         let (width, height) = self.image_shape();
         let mut img = RgbImage::new(width, height);
-        for (index, pixel) in self.data().chunks(3).enumerate() {
+        for (index, pixel) in self
+            .rows(3)?
+            .flat_map(|row| row.as_chunks::<3>().0)
+            .enumerate()
+        {
             let r = pixel[0];
             let g = pixel[1];
             let b = pixel[2];
