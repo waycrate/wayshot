@@ -1,6 +1,24 @@
 use crate::region::{EmbeddedRegion, LogicalRegion, Size};
 use image::{DynamicImage, imageops::FilterType};
 
+/// Apply wlr's Y-invert flag to the buffer before the output transform.
+pub(crate) fn invert_rows(
+    t: wayland_client::protocol::wl_output::Transform,
+) -> wayland_client::protocol::wl_output::Transform {
+    use wayland_client::protocol::wl_output::Transform;
+    match t {
+        Transform::Normal => Transform::Flipped180,
+        Transform::_90 => Transform::Flipped90,
+        Transform::_180 => Transform::Flipped,
+        Transform::_270 => Transform::Flipped270,
+        Transform::Flipped => Transform::_180,
+        Transform::Flipped90 => Transform::_90,
+        Transform::Flipped180 => Transform::Normal,
+        Transform::Flipped270 => Transform::_270,
+        other => other,
+    }
+}
+
 /// When we still need to upscale this much to align with the composite (`scaling_left` > 1),
 /// prefer a stronger filter — e.g. mixed-DPI layouts with a large correction factor.
 const SCALING_LEFT_THRESHOLD: f64 = 2.0;

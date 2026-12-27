@@ -492,6 +492,13 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for CaptureFrameState {
                     tracing::debug!("Received Buffer event with unidentified format");
                 }
             }
+            zwlr_screencopy_frame_v1::Event::Flags {
+                flags: Value(flags),
+            } if flags.contains(zwlr_screencopy_frame_v1::Flags::YInvert) => {
+                frame.transform = Some(crate::image_util::invert_rows(
+                    frame.transform.unwrap_or(wl_output::Transform::Normal),
+                ));
+            }
             zwlr_screencopy_frame_v1::Event::Ready { .. } => {
                 // If the frame is successfully copied, a “flags” and a “ready” events are sent. Otherwise, a “failed” event is sent.
                 // This is useful when we call .copy on the frame object.

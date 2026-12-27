@@ -467,3 +467,48 @@ fn bounded_region_requires_an_aligned_grid_and_includes_filter_edges() {
     output.transform = Transform::_90;
     assert!(output.bounded_region(area, 2.).is_none());
 }
+
+#[test]
+fn bounded_response_must_match_the_selected_grid_and_pitch() {
+    use wayland_client::protocol::wl_shm::Format;
+    let mut bounds = LogicalRegion::default();
+    bounds.inner.size = Size {
+        width: 200,
+        height: 100,
+    };
+    let out = make_output_info(
+        "hidpi",
+        "",
+        Size {
+            width: 400,
+            height: 200,
+        },
+        bounds,
+    );
+    let mut region = bounds;
+    region.inner.size = Size {
+        width: 11,
+        height: 7,
+    };
+    let area = crate::EmbeddedRegion::new(region, bounds).unwrap();
+    let mut fmt = crate::FrameFormat {
+        format: Format::Xrgb8888,
+        size: Size {
+            width: 22,
+            height: 14,
+        },
+        stride: 88,
+    };
+    assert!(out.matches_region(area, fmt));
+    fmt.size.height = 15;
+    assert!(!out.matches_region(area, fmt));
+    fmt.size.height = 14;
+    fmt.stride = 92;
+    assert!(!out.matches_region(area, fmt));
+    fmt.format = Format::Bgr888;
+    fmt.stride = 66;
+    assert!(out.matches_region(area, fmt));
+    fmt.size.width = 21;
+    fmt.stride = 63;
+    assert!(!out.matches_region(area, fmt));
+}

@@ -142,6 +142,24 @@ impl OutputInfo {
         }
     }
 
+    /// The bounded path assumes exact pixels and contiguous rows. A mismatched
+    /// buffer must not be interpreted as a resized selection.
+    pub(crate) fn matches_region(
+        &self,
+        area: crate::EmbeddedRegion,
+        format: crate::FrameFormat,
+    ) -> bool {
+        let scale = self.scale();
+        let bpp = if format.format == wayland_client::protocol::wl_shm::Format::Bgr888 {
+            3
+        } else {
+            4
+        };
+        f64::from(format.size.width) == f64::from(area.inner.size.width) * scale
+            && f64::from(format.size.height) == f64::from(area.inner.size.height) * scale
+            && format.size.width.checked_mul(bpp) == Some(format.stride)
+    }
+
     pub(crate) fn scale(&self) -> f64 {
         use wl_output::Transform;
         let height = match self.transform {

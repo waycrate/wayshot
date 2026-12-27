@@ -1205,3 +1205,29 @@ fn zwp_linux_dmabuf_and_buffer_params_events_are_noop() {
         &qh,
     );
 }
+
+#[test]
+fn screencopy_flags_invert_rows_before_rotation() {
+    use zwlr_screencopy_frame_v1::{Event, Flags};
+    let conn = dummy_conn();
+    let qh = conn.new_event_queue::<CaptureFrameState>().handle();
+    let frame = inert(&conn);
+    for (flags, expected) in [
+        (Flags::empty(), wl_output::Transform::_90),
+        (Flags::YInvert, wl_output::Transform::Flipped90),
+    ] {
+        let mut state = CaptureFrameState::new(false);
+        state.transform = Some(wl_output::Transform::_90);
+        <CaptureFrameState as Dispatch<ZwlrScreencopyFrameV1, ()>>::event(
+            &mut state,
+            &frame,
+            Event::Flags {
+                flags: WEnum::Value(flags),
+            },
+            &(),
+            &conn,
+            &qh,
+        );
+        assert_eq!(state.transform, Some(expected));
+    }
+}
